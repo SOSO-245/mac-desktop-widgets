@@ -13,13 +13,27 @@ import Foundation
   check(a.value.amount == Decimal(string:"123.4567") && a.period == nil)
   let b = try SiliconPageReading.parse(raw([monthly]),url:bills)
   check(b.value.amount == Decimal(string:"4.25") && b.period == "2026-10")
+  let beforeRollover = ISO8601DateFormatter().date(from: "2026-10-31T15:59:59Z")!
+  let rollover = beforeRollover.addingTimeInterval(1)
+  check(SiliconPageReading.currentMonth(at: beforeRollover) == "2026-10")
+  check(SiliconPageReading.currentMonth(at: rollover) == "2026-11")
+  let october = try SiliconPageReading.currentBill(raw([monthly]),url:bills,at:beforeRollover)
+  check(october.value == b.value)
+  check((try? SiliconPageReading.currentBill(raw([monthly]),url:bills,at:rollover)) == nil)
+  var november = monthly; november["period"] = "2026-11"; november["text"] = "¥ 0.00"
+  let zeroBill = try SiliconPageReading.currentBill(raw([november]),url:bills,at:rollover)
+  check(zeroBill.value.amount == 0 && zeroBill.period == "2026-11")
+  november["text"] = "￥1,234.56"
+  let groupedBill = try SiliconPageReading.currentBill(raw([november]),url:bills,at:rollover)
+  check(groupedBill.value.amount == Decimal(string:"1234.56"))
+  check((try? SiliconPageReading.currentBill(raw([balance]),url:wallet,at:rollover)) == nil)
   rejected(raw([balance,balance]),wallet)
   rejected(raw([]),wallet)
   rejected(raw([balance],auth:false),wallet)
   rejected(raw([monthly]),wallet)
   rejected(raw([balance]),URL(string:"https://cloud.siliconflow.cn.attacker.example/me/expensebill"))
   rejected(raw([balance]),URL(string:"http://cloud.siliconflow.cn/me/expensebill"))
-  for text in ["¥ 4.25 $ 2.00","账单金额 ¥4.25","¥ 4.25 trailing","$ 4.25","¥ 4.25 ¥0.00"] {
+  for text in ["¥ 4.25 $ 2.00","账单金额 ¥4.25","¥ 4.25 trailing","$ 4.25","¥ 4.25 ¥0.00","¥ 12,34.56"] {
    var bad = monthly; bad["text"] = text; rejected(raw([bad]),bills)
   }
   var filtered = monthly; filtered["unfiltered"] = false; rejected(raw([filtered]),bills)

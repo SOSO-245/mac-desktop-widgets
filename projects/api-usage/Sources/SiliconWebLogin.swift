@@ -7,14 +7,25 @@ import WebKit
 @MainActor final class SiliconWebLogin: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
     static let shared = SiliconWebLogin()
     private static let account = "siliconflow.web.session.v1"
+    private static let console = URL(string: "https://cloud.siliconflow.cn/")!
+    private static let billing = URL(string: "https://cloud.siliconflow.cn/me/bills")!
     static let hosts: Set<String> = ["cloud.siliconflow.cn", "account.siliconflow.cn"]
-    @Published var status = "请在官方页面登录，进入费用账单后点击保存登录。"
+    @Published var status = "请在官方页面登录后点击“保存登录”。"
+    @Published private(set) var billingStatus = "保存登录后自动同步本月账单。"
+    @Published private(set) var syncingBill = false
     @Published var remember = true
     @Published private(set) var hasSavedSession = false
     private var window: NSWindow?
     var onReading: ((SiliconPageReading) -> Void)?
     var onForget: (() -> Void)?
     private var revision = 0
+    private var restoreTask: Task<Bool, Never>?
+    private var billingTask: Task<Void, Never>?
+    private var billingWebView: WKWebView?
+    private var billingLoadFailed = false
+    private var lastAttempt: Date?
+    private var lastAttemptMonth: String?
+    private var needsLogin = false
     private(set) var dataStore = WKWebsiteDataStore.nonPersistent()
     lazy var web: WKWebView = {
         let c = WKWebViewConfiguration(); c.websiteDataStore = dataStore
@@ -24,7 +35,8 @@ import WebKit
     }()
     static func allowed(_ url: URL?) -> Bool {
         guard let url else { return false }
-        return url.scheme == "https" && hosts.contains(url.host ?? "") && url.user == nil && url.password == nil
+        return url.scheme == "https" && hosts.contains(url.host ?? "") && (url.port == nil || url.port == 443)
+            && url.user == nil && url.password == nil
     }
     private override init() { super.init() }
     func show() {
@@ -38,22 +50,43 @@ import WebKit
     }
     private func restoreAndOpen() async {
         let token = revision
-        do {
-            if let saved = try Vault.read(Self.account), let data = Data(base64Encoded: saved),
-               let rows = try PropertyListSerialization.propertyList(from: data, format: nil) as? [[String:Any]] {
+        let restored = await restoreSession()
+        guard token == revision else { return }
+        if restored { status = "已恢复本机登录。若官网要求验证，请重新登录。" }
+        web.load(URLRequest(url: Self.console))
+    }
+    private func restoreSession() async -> Bool {
+        if hasSavedSession { return true }
+        if let restoreTask { return await restoreTask.value }
+        let token = revision
+        let cookieStore = dataStore.httpCookieStore
+        let task = Task { [weak self] in
+            do {
+                guard let saved = try Vault.read(Self.account), let data = Data(base64Encoded: saved),
+                      let rows = try PropertyListSerialization.propertyList(from: data, format: nil) as? [[String:Any]]
+                else { return false }
+                var restored = false
                 for row in rows {
-                    guard token == revision else { return }
+                    guard !Task.isCancelled, self?.revision == token else { return false }
                     let props = Dictionary(uniqueKeysWithValues: row.map { (HTTPCookiePropertyKey(rawValue: $0.key), $0.value) })
                     if let cookie = HTTPCookie(properties: props), Self.isSessionCookie(cookie) {
-                        await dataStore.httpCookieStore.setCookie(cookie)
+                        await cookieStore.setCookie(cookie)
+                        restored = true
                     }
                 }
-                guard token == revision else { return }
-                hasSavedSession = true; status = "已恢复本机登录；若官网要求验证，请重新登录。"
+                guard !Task.isCancelled, let self, self.revision == token else { return false }
+                self.hasSavedSession = restored
+                if !restored { self.billingStatus = "登录已过期，请重新登录并保存。" }
+                return restored
+            } catch {
+                guard !Task.isCancelled, let self, self.revision == token else { return false }
+                self.status = "未能恢复登录，请重新登录。钥匙串可能需要授权。"
+                self.billingStatus = self.status
+                return false
             }
-        } catch { status = "未能恢复登录，请重新登录；钥匙串可能需要授权。" }
-        guard token == revision else { return }
-        web.load(URLRequest(url: URL(string: "https://cloud.siliconflow.cn/")!))
+        }
+        restoreTask = task
+        return await task.value
     }
     private static func isSessionCookie(_ cookie: HTTPCookie) -> Bool {
         let domain = cookie.domain.trimmingCharacters(in: CharacterSet(charactersIn: "."))
@@ -86,53 +119,117 @@ import WebKit
             do {
                 let data = try PropertyListSerialization.data(fromPropertyList: rows, format: .binary, options: 0)
                 let encoded = data.base64EncodedString()
+                let changed: Bool
                 if let previous = try Vault.read(Self.account), let old = Data(base64Encoded: previous),
                    let oldRows = try PropertyListSerialization.propertyList(from: old, format: nil) as? [[String:Any]],
-                   Self.sessionIdentity(oldRows) != Self.sessionIdentity(rows) { onForget?() }
+                   Self.sessionIdentity(oldRows) == Self.sessionIdentity(rows) { changed = false }
+                else { changed = true }
                 try Vault.save(encoded, account: Self.account)
+                invalidateSync()
+                if changed { onForget?() }
                 hasSavedSession = true
-                status = "登录会话已保存到本机钥匙串。请停留在费用账单页，以便验证同步字段。"
+                status = "已保存登录，正在同步本月账单。"
+                syncCurrentBill(force: true)
             } catch { status = "登录保存失败，请检查钥匙串授权。" }
         }
+    }
+
+    func syncCurrentBill(force: Bool = false) {
+        guard billingTask == nil, !needsLogin else { return }
+        let now = Date()
+        let month = SiliconPageReading.currentMonth(at: now)
+        if !force, lastAttemptMonth == month, let lastAttempt,
+           now.timeIntervalSince(lastAttempt) < 30 * 60 { return }
+        let token = revision
+        billingTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if token == revision {
+                    billingWebView?.stopLoading()
+                    billingWebView = nil
+                    billingTask = nil
+                    syncingBill = false
+                }
+            }
+            guard await restoreSession(), !Task.isCancelled, token == revision else { return }
+            lastAttempt = now
+            lastAttemptMonth = month
+            syncingBill = true
+            billingStatus = "正在同步本月账单…"
+            let configuration = WKWebViewConfiguration()
+            configuration.websiteDataStore = dataStore
+            let page = WKWebView(frame: NSRect(x: 0, y: 0, width: 1040, height: 800), configuration: configuration)
+            billingLoadFailed = false
+            page.navigationDelegate = self
+            billingWebView = page
+            page.load(URLRequest(url: Self.billing, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20))
+            await readCurrentBill(from: page, token: token)
+        }
+    }
+
+    private func readCurrentBill(from page: WKWebView, token: Int) async {
+        var selectedMonthly = false
+        var pending: SiliconPageReading?
+        for _ in 0..<24 {
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, token == revision else { return }
+            if billingLoadFailed {
+                billingStatus = "账单网页暂时加载失败，保留上次记录。"
+                return
+            }
+            guard !page.isLoading, let url = page.url else { continue }
+            if url.host == "account.siliconflow.cn" || url.path.hasPrefix("/login") {
+                needsLogin = true
+                billingStatus = "登录已过期，请重新登录并保存。"
+                return
+            }
+            guard url == Self.billing || (Self.allowed(url) && url.host == Self.billing.host && url.path == Self.billing.path),
+                  let raw = try? await page.evaluateJavaScript(SiliconPageReading.pageScript(selectMonthly: !selectedMonthly)) as? [String:Any],
+                  !Task.isCancelled, token == revision, page.url == url else {
+                pending = nil
+                continue
+            }
+            if raw["selectedMonthly"] as? Bool == true { selectedMonthly = true }
+            guard let bill = try? SiliconPageReading.currentBill(raw, url: url) else {
+                pending = nil
+                continue
+            }
+            if let pending, pending.value == bill.value, pending.period == bill.period {
+                onReading?(bill)
+                billingStatus = "本月账单已同步 · " + Date().formatted(date: .omitted, time: .shortened)
+                return
+            }
+            pending = bill
+        }
+        billingStatus = "暂未读到无筛选的本月账单，保留上次记录。可打开官网核对。"
+    }
+
+    private func invalidateSync() {
+        revision += 1
+        restoreTask?.cancel()
+        restoreTask = nil
+        billingTask?.cancel()
+        billingTask = nil
+        billingWebView?.stopLoading()
+        billingWebView = nil
+        syncingBill = false
+        needsLogin = false
+        lastAttempt = nil
+        lastAttemptMonth = nil
     }
     // Reads only the two financial regions observed on the official console.
     // It neither requests internal endpoints nor collects page storage or API keys.
     func capture() {
         let token = revision
-        guard Self.allowed(web.url), web.url?.host == "cloud.siliconflow.cn" else {
+        guard let url = web.url, Self.allowed(url), url.host == "cloud.siliconflow.cn" else {
             status = "登录已失效，请重新登录；此前缓存仍保留。"; return
         }
-        let script = #"""
-        (() => {
-            const visible = e => !!e && e.getClientRects().length > 0;
-            const text = e => (e?.innerText || '').replace(/\s+/g,' ').trim();
-            const leaves = [...document.querySelectorAll('span,div,p')].filter(e => e.children.length === 0 && visible(e));
-            const authenticated = [...document.querySelectorAll('a')].some(e => visible(e) && new URL(e.getAttribute('href') || '', location.href).pathname === '/me/bills');
-            let values = [];
-            if (location.pathname === '/me/expensebill') {
-                values = [...document.querySelectorAll('[role="tab"]')].filter(e => visible(e) && /^余额\s*¥/.test(text(e))).map(e => ({kind:'balance',text:text(e)}));
-            } else if (location.pathname === '/me/bills') {
-                const month = [...document.querySelectorAll('input[placeholder="选择月份"]')].filter(visible);
-                const labels = leaves.filter(e => text(e) === '账单金额');
-                const unfiltered = leaves.some(e => text(e) === '请选择产品');
-                if (month.length === 1 && labels.length === 1) {
-                    const label = labels[0];
-                    const candidates = [label.nextElementSibling,
-                        label.parentElement?.children.length === 1 ? label.parentElement.nextElementSibling : null]
-                        .filter(visible).map(text).filter(t => /^¥\s*-?[0-9]+(?:\.[0-9]+)?$/.test(t));
-                    const amounts = [...new Set(candidates)];
-                    if (amounts.length === 1) values = [{kind:'monthly',text:amounts[0],period:month[0].value,unfiltered}];
-                }
-            }
-            return {authenticated,values};
-        })()
-        """#
-        web.evaluateJavaScript(script) { [weak self] result, error in
+        web.evaluateJavaScript(SiliconPageReading.pageScript()) { [weak self] result, error in
             Task { @MainActor in
-                guard let self, token == self.revision else { return }
+                guard let self, token == self.revision, self.web.url == url else { return }
                 do {
                     guard error == nil, let raw = result as? [String:Any] else { throw APIProblem(message: "网页读取失败，保留缓存") }
-                    let reading = try SiliconPageReading.parse(raw, url: self.web.url)
+                    let reading = try SiliconPageReading.parse(raw, url: url)
                     self.onReading?(reading)
                     self.status = "已缓存官网显示的" + (reading.kind == "balance" ? "余额" : (reading.period ?? "") + "账单金额") + " · " + Date().formatted(date: .omitted, time: .shortened)
                 } catch { self.status = (error as? APIProblem)?.message ?? "页面无法识别，保留缓存" }
@@ -140,9 +237,10 @@ import WebKit
         }
     }
     func forget() {
-        revision += 1; web.stopLoading()
         do { try Vault.delete(Self.account) }
         catch { status = "钥匙串清除失败，请重试。"; return }
+        invalidateSync()
+        web.stopLoading()
         hasSavedSession = false; onForget?()
         let oldStore = dataStore
         web.navigationDelegate = nil; web.uiDelegate = nil
@@ -150,14 +248,23 @@ import WebKit
         let c = WKWebViewConfiguration(); c.websiteDataStore = dataStore
         web = WKWebView(frame: .zero, configuration: c); web.navigationDelegate = self; web.uiDelegate = self
         window?.contentView = NSHostingView(rootView: SiliconLoginPage(model: self))
+        let token = revision
+        billingStatus = "保存登录后自动同步本月账单。"
         Task {
             await oldStore.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
-            web.load(URLRequest(url: URL(string: "https://cloud.siliconflow.cn/")!))
+            guard token == revision else { return }
+            web.load(URLRequest(url: Self.console))
             status = "本机登录会话已清除。"
         }
     }
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         let target = navigationAction.targetFrame
+        if webView === billingWebView, target == nil || target?.isMainFrame == true {
+            let url = navigationAction.request.url
+            let readOnly = navigationAction.request.httpMethod == "GET"
+            decisionHandler(target != nil && Self.allowed(url) && readOnly ? .allow : .cancel)
+            return
+        }
         if target == nil || target?.isMainFrame == true {
             guard Self.allowed(navigationAction.request.url) else {
                 status = "请使用官方控制台或账号登录页；此窗口不打开其他网站。"; decisionHandler(.cancel); return
@@ -170,7 +277,14 @@ import WebKit
         return nil
     }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        if (error as NSError).code != NSURLErrorCancelled { status = "官网暂时无法加载，请检查网络后重新打开。" }
+        if (error as NSError).code != NSURLErrorCancelled { navigationFailed(webView) }
+    }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        if (error as NSError).code != NSURLErrorCancelled { navigationFailed(webView) }
+    }
+    private func navigationFailed(_ page: WKWebView) {
+        if page === billingWebView { billingLoadFailed = true }
+        else if page === web { status = "官网暂时无法加载，请检查网络后重新打开。" }
     }
 }
 private struct SiliconLoginPage: View {
@@ -182,11 +296,13 @@ private struct SiliconLoginPage: View {
                 Spacer()
                 Toggle("记住登录（本机钥匙串）", isOn: $model.remember).toggleStyle(.checkbox)
                 Button("保存登录") { model.saveLogin() }
+                Button("同步本月账单") { model.syncCurrentBill(force: true) }.disabled(!model.hasSavedSession || model.syncingBill)
                 Button("缓存当前账单") { model.capture() }
                 Button("退出并清除登录") { model.forget() }
             }
             Text(model.status).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
-            Text("仅保留安全登录会话；不会读取或保存输入的密码。进入余额页，或费用明细选择“按月”，点击“缓存当前账单”。只缓存当前网页显示值，不估算费用。").font(.caption).foregroundStyle(.secondary)
+            Text(model.billingStatus).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+            Text("应用运行时约每 30 分钟同步本月账单。读取余额或其他月份时，可用“缓存当前账单”。").font(.caption).foregroundStyle(.secondary)
             SiliconWebView(web: model.web)
         }.padding(14).frame(minWidth: 800, minHeight: 600)
     }

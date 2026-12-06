@@ -73,7 +73,7 @@ final class APIHostingView: NSHostingView<Card> {
     }
     func dimensions(_ size: String) -> NSSize { size == "small" ? NSSize(width: 164, height: 164) : size == "medium" ? NSSize(width: 344, height: 164) : NSSize(width: 344, height: 344) }
     func card(_ size: String, desktop: Bool) -> Card {
-        Card(store: store, size: size, desktop: desktop, refresh: { [weak self] in Task { await self?.store.refresh() } }, lock: { [weak self] in guard let self else { return }; self.d.set(!self.d.bool(forKey: "locked"), forKey: "locked"); self.apply() }, settings: { [weak self] in self?.showSettings() })
+        Card(store: store, size: size, desktop: desktop, refresh: { [weak self] in Task { await self?.store.refresh(forceSilicon: true) } }, lock: { [weak self] in guard let self else { return }; self.d.set(!self.d.bool(forKey: "locked"), forKey: "locked"); self.apply() }, settings: { [weak self] in self?.showSettings() })
     }
     func apply() {
         guard desktop != nil else { return }
@@ -133,7 +133,7 @@ final class APIHostingView: NSHostingView<Card> {
     }
     @objc func settingsAction() { showSettings() }
     @objc func toggleDesktop() { d.set(!d.bool(forKey: "desktopVisible"), forKey: "desktopVisible"); apply() }
-    @objc func refreshAction() { Task { await store.refresh() } }
+    @objc func refreshAction() { Task { await store.refresh(forceSilicon: true) } }
     @objc func quitAction() { NSApp.terminate(nil) }
     func showSettings() {
         closePopover()

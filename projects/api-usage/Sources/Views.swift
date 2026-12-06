@@ -93,8 +93,8 @@ struct Card: View {
                         Text(store.snapshot.siliconBalance.map { "网页缓存 " + $0.date.formatted(date: .omitted,time: .shortened) } ?? "登录后缓存")
                     }.font(.system(size: 8)).foregroundStyle(muted)
                     Spacer(minLength: 5)
-                    Text(store.snapshot.siliconMonthly.map { ($0.period ?? "所选月份") + " 账单" } ?? "月度账单").font(.system(size: 9)).foregroundStyle(muted)
-                    Text(store.snapshot.siliconMonthly.map { money($0.value.amount,$0.value.currency) } ?? "登录后缓存").font(.system(size: 13,weight: .medium)).foregroundStyle(muted).lineLimit(1)
+                    Text("本月账单").font(.system(size: 9)).foregroundStyle(muted)
+                    Text(store.siliconCurrentBill.map { money($0.value.amount,$0.value.currency) } ?? "待同步").font(.system(size: 13,weight: .medium)).foregroundStyle(muted).lineLimit(1)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .contentShape(Rectangle()).onTapGesture { openProvider("siliconflow") }.help("打开硅基流动登录与账单缓存窗口")
             }.frame(maxHeight: .infinity)
@@ -118,10 +118,8 @@ struct Card: View {
                 VStack(alignment: .trailing, spacing: 1) {
                     Text("硅基流动 · 网页缓存 ↗").foregroundStyle(muted).font(.system(size: 9))
                     Text(store.snapshot.siliconBalance.map { money($0.value.amount,$0.value.currency) } ?? "登录后缓存").font(.system(size: 20, weight: .medium, design: .rounded)).monospacedDigit().foregroundStyle(.cyan).minimumScaleFactor(0.5).lineLimit(1).fixedSize(horizontal: false, vertical: true).frame(height: 24)
-                    if let month = store.snapshot.siliconMonthly {
-                        Text((month.period ?? "账单") + " · " + money(month.value.amount,month.value.currency)).font(.system(size: 8)).foregroundStyle(muted).lineLimit(1)
-                    }
-                }.frame(maxWidth: .infinity, alignment: .trailing).contentShape(Rectangle()).onTapGesture { openProvider("siliconflow") }.help("打开登录与账单缓存窗口；余额与账单为上次手动读取值")
+                    Text(store.siliconCurrentBill.map { money($0.value.amount,$0.value.currency) + " · 本月" } ?? "本月账单待同步").font(.system(size: 8)).foregroundStyle(muted).lineLimit(1)
+                }.frame(maxWidth: .infinity, alignment: .trailing).contentShape(Rectangle()).onTapGesture { openProvider("siliconflow") }.help("打开登录与账单同步窗口")
             }.frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
@@ -155,6 +153,7 @@ struct Card: View {
     }
 }
 struct SettingsPanel: View {
+    @ObservedObject private var silicon = SiliconWebLogin.shared
     @ObservedObject var store: Store
     var changed: () -> Void
     @State private var creditDraft=CreditSchedule()
@@ -241,10 +240,11 @@ struct SettingsPanel: View {
                 }
                 GroupBox("硅基流动 · 国内站") {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("登录状态保存在本机钥匙串。进入官网余额页，或费用明细选择按月，点击“缓存当前账单”；卡片保留最后一次成功读取值与时间。").foregroundStyle(.secondary)
+                        Text("保存登录后，应用运行期间约每 30 分钟同步本月账单。余额可在官网页手动缓存。").foregroundStyle(.secondary)
+                        Text(silicon.billingStatus).font(.callout)
                         if let r = store.snapshot.siliconBalance { Text("网页余额：" + money(r.value.amount,r.value.currency) + " · 缓存 " + r.date.formatted()).font(.callout) }
                         if let r = store.snapshot.siliconMonthly { Text((r.period ?? "账单") + "账单金额：" + money(r.value.amount,r.value.currency) + " · 缓存 " + r.date.formatted()).font(.callout) }
-                        HStack { Button("登录与账单缓存…") { SiliconWebLogin.shared.show() }; Link("打开控制台 ↗", destination: URL(string: "https://cloud.siliconflow.cn/")!); Link("接口公告 ↗", destination: URL(string: "https://docs.siliconflow.cn/docs/release-notes/overview")!) }
+                        HStack { Button("登录与账单…") { silicon.show() }; Link("打开控制台 ↗", destination: URL(string: "https://cloud.siliconflow.cn/")!); Link("接口公告 ↗", destination: URL(string: "https://docs.siliconflow.cn/docs/release-notes/overview")!) }
                     }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 GroupBox("显示与刷新") {
@@ -267,7 +267,7 @@ struct SettingsPanel: View {
                     }.padding(10)
                 }
                 GroupBox("软件更新") { AppUpdater.shared.settingsContent.padding(10) }
-                HStack { Button(store.refreshing ? "正在刷新…" : "刷新全部") { Task { await store.refresh() } }.disabled(store.refreshing); Text(store.message).foregroundStyle(.secondary) }
+                HStack { Button(store.refreshing ? "正在刷新…" : "刷新全部") { Task { await store.refresh(forceSilicon: true) } }.disabled(store.refreshing); Text(store.message).foregroundStyle(.secondary) }
                 Text("密钥仅保存在本机钥匙串。只读统计，不发起模型调用。缓存数据可能滞后，以平台账单为准。").font(.caption).foregroundStyle(.secondary)
             }.padding(26)
         }.frame(width: 660, height: 740)

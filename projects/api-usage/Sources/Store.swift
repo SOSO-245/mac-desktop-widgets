@@ -62,7 +62,7 @@ struct Vault {
             snapshot.hourly = Record(value: samples.enumerated().map { UsagePoint(date: Date().addingTimeInterval(Double($0.offset - 23)*3600), tokens: $0.element*1000, requests: $0.element) }, date: Date(), period: nil)
             snapshot.weekly = Record(value: [40,75,62,120,85,240,95].enumerated().map { UsagePoint(date: Date().addingTimeInterval(Double($0.offset - 6)*86400), tokens: Int64($0.element)*10000, requests: Int64($0.element)) }, date: Date(), period: nil)
             snapshot.siliconBalance = Record(value: SiliconAmount(amount: 95.20,currency: "CNY"),date: Date(),period: nil)
-            snapshot.siliconMonthly = Record(value: SiliconAmount(amount: 4.25,currency: "CNY"),date: Date(),period: "2026-10")
+            snapshot.siliconMonthly = Record(value: SiliconAmount(amount: 4.25,currency: "CNY"),date: Date(),period: SiliconPageReading.currentMonth())
             hasOpenAI = true; hasDeepSeek = true
             return
         }
@@ -129,8 +129,9 @@ struct Vault {
             persist(); onChange?(); message = "连接和缓存已移除"
         } catch { message = error.localizedDescription }
     }
-    func refresh() async {
+    func refresh(forceSilicon: Bool = false) async {
         guard !refreshing, !preview else { return }
+        SiliconWebLogin.shared.syncCurrentBill(force: forceSilicon)
         refreshing = true; defer { refreshing = false; onChange?() }
         expireMonth(); let month = creditSchedule.period(); let revision = generation
         if let key = keys["openai"] {
@@ -198,4 +199,8 @@ struct Vault {
     }
     var costText: String { snapshot.costs.map { $0.value.sorted(by: { $0.key < $1.key }).map { money($0.value, $0.key) }.joined(separator: " / ") } ?? "—" }
     var balanceText: String { snapshot.balances.map { $0.value.map { money($0.total, $0.currency) }.joined(separator: " / ") } ?? "—" }
+    var siliconCurrentBill: Record<SiliconAmount>? {
+        guard snapshot.siliconMonthly?.period == SiliconPageReading.currentMonth() else { return nil }
+        return snapshot.siliconMonthly
+    }
 }
