@@ -562,6 +562,15 @@ final class ResetAppDelegate: NSObject, NSApplicationDelegate {
         desktopReactions.setActive(desktopCard.visible)
     }
 
+    private func nsColor(for tone: ResetMenuTone) -> NSColor {
+        switch tone {
+        case .green: return NSColor(srgbRed: 0.40, green: 1, blue: 0.68, alpha: 1)
+        case .pink: return NSColor(srgbRed: 1.00, green: 0.35, blue: 0.64, alpha: 1)
+        case .cyan: return NSColor(srgbRed: 0.18, green: 0.80, blue: 1.00, alpha: 1)
+        case .neutral: return .white
+        }
+    }
+
     private func updateStatusItem() {
         guard let button = statusItem?.button else { return }
         let now = Date()
@@ -575,17 +584,15 @@ final class ResetAppDelegate: NSObject, NSApplicationDelegate {
             now: now,
             acknowledged: store.acknowledgedKeys
         )
-        let color: NSColor
-        switch display.tone {
-        case .green: color = NSColor(srgbRed: 0.40, green: 1, blue: 0.68, alpha: 1)
-        case .pink: color = NSColor(srgbRed: 1.00, green: 0.35, blue: 0.64, alpha: 1)
-        case .cyan: color = NSColor(srgbRed: 0.18, green: 0.80, blue: 1.00, alpha: 1)
-        case .neutral: color = .white
+        let menuFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        let attributed = NSMutableAttributedString(string: " ", attributes: [.font: menuFont])
+        for segment in display.segments {
+            attributed.append(NSAttributedString(
+                string: segment.text,
+                attributes: [.font: menuFont, .foregroundColor: nsColor(for: segment.tone)]
+            ))
         }
-        button.attributedTitle = NSAttributedString(
-            string: " " + display.text,
-            attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold), .foregroundColor: color]
-        )
+        button.attributedTitle = attributed
 
         let activeSnapshot = store.currentSnapshot
         var tooltip = "\(platform.title) · \(display.text)\n来源：\(platform.website.host ?? "codex-resets.com")"
@@ -605,7 +612,11 @@ final class ResetAppDelegate: NSObject, NSApplicationDelegate {
         let symbolName = (display.tone == .cyan) ? ResetPlatform.antigravity.symbolName
             : (display.tone == .pink) ? ResetPlatform.codex.symbolName
             : platform.symbolName
-        button.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)
+        let iconColor = nsColor(for: display.tone)
+        let symbol = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(paletteColors: [iconColor]))
+        symbol?.isTemplate = false
+        button.image = symbol
         button.imagePosition = .imageLeading
         MenuCustomizationPanel.apply(button, fields: customMenuFields(now: now), icon: button.image)
     }

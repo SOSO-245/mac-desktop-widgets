@@ -736,20 +736,93 @@ enum ResetTimelineDates {
     }
 }
 
-enum ResetMenuTone { case green, pink, cyan, neutral }
-struct ResetMenuDisplay {
+enum ResetMenuTone: Equatable { case green, pink, cyan, neutral }
+struct ResetMenuSegment: Equatable {
     let text: String
     let tone: ResetMenuTone
+}
+struct ResetMenuDisplay: Equatable {
+    let text: String
+    let tone: ResetMenuTone
+    let segments: [ResetMenuSegment]
+
+    init(text: String, tone: ResetMenuTone, segments: [ResetMenuSegment]? = nil) {
+        self.text = text
+        self.tone = tone
+        self.segments = segments ?? [ResetMenuSegment(text: text, tone: tone)]
+    }
+
+    static func formatCountdown(_ totalSeconds: Int) -> String {
+        let s = max(0, totalSeconds), days = s / 86400
+        let clock = String(format: "%02d:%02d:%02d", (s % 86400) / 3600, (s % 3600) / 60, s % 60)
+        return days > 0 ? "\(days)天 \(clock)" : clock
+    }
+
+    static func noticeSegment(for platform: ResetPlatform, snapshot: ResetSnapshot, now: Date, includePrefix: Bool) -> ResetMenuSegment? {
+        guard !snapshot.isSample, !snapshot.isStale(at: now), let status = snapshot.status else { return nil }
+        let tone: ResetMenuTone = platform == .codex ? .pink : .cyan
+        let prefix = includePrefix ? "\(platform.menuPrefix) · " : ""
+
+        if let plan = status.scheduledReset, plan.status == "scheduled" {
+            if let deadline = plan.scheduledFor {
+                let delta = deadline.timeIntervalSince(now)
+                if delta.isFinite && delta > 0 && delta < 315_360_000 {
+                    return ResetMenuSegment(text: prefix + formatCountdown(Int(ceil(delta))), tone: tone)
+                }
+                if delta.isFinite && delta <= 0 {
+                    return ResetMenuSegment(text: prefix + "00:00:00 待确认", tone: tone)
+                }
+            } else {
+                if let watch = status.activeWatch, let exp = watch.expiresAt, exp > now {
+                    let delta = exp.timeIntervalSince(now)
+                    if delta.isFinite && delta < 315_360_000 {
+                        return ResetMenuSegment(text: prefix + "预告 " + formatCountdown(Int(ceil(delta))), tone: tone)
+                    }
+                }
+                return ResetMenuSegment(text: prefix + "预告待定", tone: tone)
+            }
+        }
+
+        if let watch = status.activeWatch, let exp = watch.expiresAt, exp > now {
+            let delta = exp.timeIntervalSince(now)
+            if delta.isFinite && delta > 0 && delta < 315_360_000 {
+                let label = watch.resetChancePercent.map { "预测\($0)% " } ?? "预测窗 "
+                return ResetMenuSegment(text: prefix + label + formatCountdown(Int(ceil(delta))), tone: tone)
+            }
+        }
+
+        if let fc = snapshot.forecast, fc.isActionable {
+            let target: Date
+            let label: String
+            if now < fc.nextPeakStart {
+                target = fc.nextPeakStart
+                label = fc.tier == .overdue ? "高概率 " : "预测窗 "
+            } else if now < fc.nextPeakEnd {
+                target = fc.nextPeakEnd
+                label = fc.tier == .overdue ? "高概率窗内 " : "窗口内 "
+            } else {
+                let (_, end) = AntigravityForecastEngine.nextPeakWindow(now: now.addingTimeInterval(1))
+                target = end
+                label = "预测窗 "
+            }
+            let delta = target.timeIntervalSince(now)
+            if delta.isFinite && delta > 0 && delta < 315_360_000 {
+                return ResetMenuSegment(text: prefix + label + formatCountdown(Int(ceil(delta))), tone: tone)
+            }
+        }
+        return nil
+    }
+
     static func make(snapshot: ResetSnapshot, now: Date) -> ResetMenuDisplay {
+        if let notice = noticeSegment(for: snapshot.platform, snapshot: snapshot, now: now, includePrefix: false) {
+            return .init(text: notice.text, tone: notice.tone)
+        }
         let stale = snapshot.isStale(at: now)
         switch snapshot.phase(at: now) {
         case .scheduled(let deadline):
             let delta = deadline.timeIntervalSince(now)
             guard delta.isFinite, delta > 0, delta < 315_360_000 else { return .init(text: "时间待确认", tone: .neutral) }
-            let seconds = Int(ceil(delta)), days = seconds / 86400
-            let time = String(format: "%02d:%02d:%02d", (seconds % 86400) / 3600, (seconds % 3600) / 60, seconds % 60)
-            return .init(text: (stale ? "缓存 " : "") + (days > 0 ? "\(days)天 " : "") + time,
-                         tone: !stale && !snapshot.isSample ? (snapshot.platform == .codex ? .pink : .cyan) : .neutral)
+            return .init(text: (stale ? "缓存 " : "") + formatCountdown(Int(ceil(delta))), tone: .neutral)
         case .awaitingConfirmation: return .init(text: "重置待确认", tone: .neutral)
         case .unscheduledTime: return .init(text: "重置时间待定", tone: .neutral)
         case .watching, .noSchedule:
@@ -773,26 +846,23 @@ struct ResetMenuDisplay {
         now: Date,
         acknowledged: [String]
     ) -> ResetMenuDisplay {
+        let primaryNotice = noticeSegment(for: viewing, snapshot: viewing == .codex ? codex : antigravity, now: now, includePrefix: true)
+        let otherNotice = noticeSegment(for: viewing.other, snapshot: viewing.other == .codex ? codex : antigravity, now: now, includePrefix: true)
+
+        if let p = primaryNotice, let o = otherNotice {
+            return ResetMenuDisplay(
+                text: "\(p.text) · \(o.text)",
+                tone: p.tone,
+                segments: [p, ResetMenuSegment(text: " · ", tone: .neutral), o]
+            )
+        }
+        if let notice = primaryNotice ?? otherNotice {
+            return ResetMenuDisplay(text: notice.text, tone: notice.tone, segments: [notice])
+        }
+
         let activeSnapshot = viewing == .codex ? codex : antigravity
         let base = make(snapshot: activeSnapshot, now: now)
-        if let banner = ResetAttention.resolveBanner(
-            viewing: viewing,
-            codex: codex,
-            antigravity: antigravity,
-            now: now,
-            acknowledged: acknowledged
-        ) {
-            let tone: ResetMenuTone = banner.platform == .codex ? .pink : .cyan
-            if banner.isCrossPlatform {
-                return .init(text: banner.title, tone: tone)
-            }
-            if banner.kind == .prediction {
-                let prefix = viewing == .antigravity ? "反重力 " : "Codex "
-                return .init(text: prefix + base.text, tone: tone)
-            }
-            return .init(text: base.text, tone: tone)
-        }
-        return .init(text: "\(viewing.menuPrefix) · \(base.text)", tone: base.tone)
+        return ResetMenuDisplay(text: "\(viewing.menuPrefix) · \(base.text)", tone: base.tone)
     }
 }
 
