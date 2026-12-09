@@ -89,6 +89,23 @@ check('view mode parameter and cross-platform alerts', () => {
   const alertCodex = ctx.crossPlatformAlert('antigravity', { phase: 'scheduled' }, { forecast: { tier: 'cooling' } });
   assert.equal(alertCodex.platform, 'codex');
   assert.equal(ctx.resolveWidgetURL({ mode: 'both', platform: 'codex' }, { phase: 'elapsed', watch: false }, { watch: true }), 'https://antigravity-reset.org/zh-CN');
+  assert.equal(ctx.shouldSetWidgetURL(''), false);
+  assert.equal(ctx.shouldSetWidgetURL('codex,url'), true);
+  assert.equal(ctx.resolveViewMode('antigravity,url', 'small', { defaultMode: 'auto', primaryPlatform: 'codex' }).platform, 'antigravity');
+});
+check('cycleSettings cycles codex -> antigravity -> both -> codex', () => {
+  const s1 = ctx.cycleSettings({ defaultMode: 'auto', primaryPlatform: 'codex' }, 'small');
+  assert.equal(s1.defaultMode, 'antigravity'); assert.equal(s1.primaryPlatform, 'antigravity'); assert.equal(s1.lastFamily, 'small');
+  const s2 = ctx.cycleSettings(s1, 'small');
+  assert.equal(s2.defaultMode, 'both');
+  const s3 = ctx.cycleSettings(s2, 'small');
+  assert.equal(s3.defaultMode, 'codex'); assert.equal(s3.primaryPlatform, 'codex');
+  const m1 = ctx.cycleSettings({ defaultMode: 'auto', primaryPlatform: 'codex' }, 'medium');
+  assert.equal(m1.defaultMode, 'codex'); assert.equal(m1.lastFamily, 'medium');
+  const m2 = ctx.cycleSettings(m1, 'medium');
+  assert.equal(m2.defaultMode, 'antigravity');
+  const m3 = ctx.cycleSettings(m2, 'medium');
+  assert.equal(m3.defaultMode, 'both');
 });
 
 // Scriptable adapter: catches unsupported API use; this is not an iPhone renderer.
@@ -109,7 +126,7 @@ function height(n) {
   const h = n.children.map(height), gap = n.spacing * Math.max(0, h.length - 1);
   return (n.kind === 'row' ? Math.max(0, ...h) : h.reduce((a, b) => a + b, 0) + gap) + (n.padding ? n.padding[0] + n.padding[2] : 0);
 }
-async function run(family, scenario, store = new Map(), widgetParameter = '') {
+async function run(family, scenario, store = new Map(), widgetParameter = '', extraConfig = {}) {
   const requests = [], widgets = []; let finished = false;
   const fm = {
     documentsDirectory: () => '/doc',
@@ -137,7 +154,7 @@ async function run(family, scenario, store = new Map(), widgetParameter = '') {
     FileManager: { local: () => fm },
     Request,
     args: { widgetParameter },
-    config: { runsInWidget: true, widgetFamily: family },
+    config: { runsInWidget: true, runsInApp: false, widgetFamily: family, ...extraConfig },
     Color: class { constructor(hex, alpha) { this.hex = hex; this.alpha = alpha; } },
     LinearGradient: class {}, Point: class {}, Size: class { constructor(w, h) { this.width = w; this.height = h; } },
     Font: { boldSystemFont: n => ({ n }), mediumSystemFont: n => ({ n }) },
@@ -146,7 +163,11 @@ async function run(family, scenario, store = new Map(), widgetParameter = '') {
   };
   await vm.runInNewContext('(async()=>{' + source + '})()', environment);
   assert(finished); assert.equal(widgets.length, 1);
-  assert(['https://codex-resets.com/zh-CN', 'https://antigravity-reset.org/zh-CN'].includes(widgets[0].url));
+  if (/\b(?:url|open|web)\b/i.test(widgetParameter)) {
+    assert(['https://codex-resets.com/zh-CN', 'https://antigravity-reset.org/zh-CN'].includes(widgets[0].url));
+  } else {
+    assert.equal(widgets[0].url, undefined);
+  }
   return { requests, widget: widgets[0], store };
 }
 
@@ -226,6 +247,42 @@ async function run(family, scenario, store = new Map(), widgetParameter = '') {
     const ag = JSON.parse(notModified.store.get('/doc/CodexResetsMobile-v1/antigravity.json'));
     assert(ag.checkedAt > Date.now() - 10000);
     assert.equal(ag.issue, false);
+  });
+
+  const smallInit = await run('small', kind => fresh(kind, 4.5));
+  const tap1 = await run('small', kind => fresh(kind, 4.5), smallInit.store, '', { runsInWidget: false, runsInApp: false, widgetFamily: undefined });
+  check('Run Script tap toggles codex -> antigravity without wiping cache', () => {
+    const s = JSON.parse(tap1.store.get('/doc/CodexResetsMobile-v1/settings.json'));
+    assert.equal(s.defaultMode, 'antigravity');
+    assert.equal(s.primaryPlatform, 'antigravity');
+  });
+  const tap2 = await run('small', kind => fresh(kind, 4.5), tap1.store, '', { runsInWidget: false, runsInApp: false, widgetFamily: undefined });
+  check('Run Script second tap toggles antigravity -> both', () => {
+    const s = JSON.parse(tap2.store.get('/doc/CodexResetsMobile-v1/settings.json'));
+    assert.equal(s.defaultMode, 'both');
+  });
+  const tap3 = await run('small', kind => fresh(kind, 4.5), tap2.store, '', { runsInWidget: false, runsInApp: false, widgetFamily: undefined });
+  check('Run Script third tap toggles both -> codex', () => {
+    const s = JSON.parse(tap3.store.get('/doc/CodexResetsMobile-v1/settings.json'));
+    assert.equal(s.defaultMode, 'codex');
+    assert.equal(s.primaryPlatform, 'codex');
+  });
+  const tapUrl = await run('medium', kind => fresh(kind, 4.5), new Map(), 'both,url');
+  check('explicit url parameter preserves widget url', () => {
+    assert(['https://codex-resets.com/zh-CN', 'https://antigravity-reset.org/zh-CN'].includes(tapUrl.widget.url));
+  });
+  const toggleWidgetView = await run('small', kind => fresh(kind, 4.5), smallInit.store, 'toggle', { runsInWidget: true, runsInApp: false });
+  assert.equal(ctx.resolveViewMode('toggle', 'small', JSON.parse(toggleWidgetView.store.get('/doc/CodexResetsMobile-v1/settings.json') || '{"defaultMode":"auto","primaryPlatform":"codex"}')).platform, 'codex');
+  const tapToggleInApp = await run('small', kind => fresh(kind, 4.5), toggleWidgetView.store, 'toggle', { runsInWidget: false, runsInApp: true, widgetFamily: undefined });
+  check('toggle Parameter auto-cycles even when iOS sets runsInApp=true', () => {
+    const s = JSON.parse(tapToggleInApp.store.get('/doc/CodexResetsMobile-v1/settings.json'));
+    assert.equal(s.defaultMode, 'antigravity');
+    assert.equal(s.primaryPlatform, 'antigravity');
+  });
+  const tapToggleInApp2 = await run('small', kind => fresh(kind, 4.5), tapToggleInApp.store, 'toggle', { runsInWidget: false, runsInApp: true, widgetFamily: undefined });
+  check('toggle Parameter second tap switches antigravity -> both', () => {
+    const s = JSON.parse(tapToggleInApp2.store.get('/doc/CodexResetsMobile-v1/settings.json'));
+    assert.equal(s.defaultMode, 'both');
   });
 
   console.log(`PASS ${count} checks. Layout budget uses approximate metrics; iPhone visual acceptance pending.`);
