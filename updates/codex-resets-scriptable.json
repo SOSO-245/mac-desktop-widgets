@@ -1,7 +1,7 @@
 {
   "product": "codex-resets-scriptable",
-  "version": "1.1.0",
-  "sha256": "9c4cc1fb6bf1d54d703a6634e7d2a0f9cd5a4d1eb1b37c2e659aa7ea98455749",
-  "url": "https://raw.githubusercontent.com/SOSO-245/mac-desktop-widgets/v2026.10.25-r6/projects/codex-resets/scriptable/CodexResets.js",
-  "notes": "新增手动检查脚本更新，确认后校验下载并保留旧版备份。"
+  "version": "1.2.0",
+  "sha256": "0b7ca8a7f2ec50d915c191c39e2f40cd715a411d73c3039d973e536888293145",
+  "url": "https://raw.githubusercontent.com/SOSO-245/mac-desktop-widgets/de0f0ecdf2f61d65a152a6ac99b85077db54ed9e/projects/codex-resets/scriptable/CodexResets.js",
+  "notes": "1.2.0：新增反重力（Google Antigravity）重置监测与统计预测窗口；同时支持同卡双平台同屏、单平台跨界顶部提醒、小组件 Parameter（codex / antigravity / both）及应用内菜单切换。"
 }
