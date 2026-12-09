@@ -2,7 +2,7 @@
 // icon-color: teal; icon-glyph: history;
 // Codex & 反重力重置手机版 · Scriptable · 无需账户、密钥或电脑供数。
 // codex-resets-scriptable
-const SCRIPT_VERSION = "1.2.0";
+const SCRIPT_VERSION = "1.2.1";
 // 数据：codex-resets.com 与 antigravity-reset.org 社区公告；不代表个人账户额度。
 const WEBSITE = "https://codex-resets.com/zh-CN";
 const AG_WEBSITE = "https://antigravity-reset.org/zh-CN";
@@ -242,8 +242,22 @@ function antigravityModel(record, now) {
   }
   return result;
 }
+const PARAM_MODIFIERS = ["url", "open", "web", "toggle", "switch", "cycle", "切换"];
+function parseParamTokens(param) {
+  return (typeof param === "string" ? param : "")
+    .trim().toLowerCase().split(/[\s,+|;]+/).filter(Boolean);
+}
+function shouldSetWidgetURL(param) {
+  const tokens = parseParamTokens(param);
+  return tokens.includes("url") || tokens.includes("open") || tokens.includes("web");
+}
+function isToggleParam(param) {
+  const tokens = parseParamTokens(param);
+  return tokens.some(t => ["toggle", "switch", "cycle", "切换"].includes(t));
+}
 function resolveViewMode(param, family, settings) {
-  const raw = typeof param === "string" ? param.trim().toLowerCase() : "";
+  const tokens = parseParamTokens(param).filter(t => !PARAM_MODIFIERS.includes(t));
+  const raw = tokens[0] || "";
   const primary = settings?.primaryPlatform === "antigravity" ? "antigravity" : "codex";
   if (raw === "codex" || raw === "c") return { mode: "single", platform: "codex" };
   if (raw === "antigravity" || raw === "ag" || raw === "反重力") return { mode: "single", platform: "antigravity" };
@@ -254,6 +268,17 @@ function resolveViewMode(param, family, settings) {
   if (def === "both") return { mode: "both", platform: primary };
   if (family === "medium" || family === "large" || family === "extraLarge") return { mode: "both", platform: primary };
   return { mode: "single", platform: primary };
+}
+function cycleSettings(settings, family) {
+  const fam = ["small", "medium", "large", "extraLarge"].includes(family) ? family : (settings?.lastFamily || "small");
+  const cur = resolveViewMode("", fam, settings);
+  if (cur.mode === "single" && cur.platform === "codex") {
+    return { ...settings, defaultMode: "antigravity", primaryPlatform: "antigravity", lastFamily: fam };
+  }
+  if (cur.mode === "single" && cur.platform === "antigravity") {
+    return { ...settings, defaultMode: "both", primaryPlatform: "codex", lastFamily: fam };
+  }
+  return { ...settings, defaultMode: "codex", primaryPlatform: "codex", lastFamily: fam };
 }
 function crossPlatformAlert(viewingPlatform, codexM, agM) {
   if (viewingPlatform === "codex") {
@@ -367,9 +392,10 @@ function readSettings() {
     const s = JSON.parse(raw);
     return {
       defaultMode: ["auto", "codex", "antigravity", "both"].includes(s?.defaultMode) ? s.defaultMode : "auto",
-      primaryPlatform: s?.primaryPlatform === "antigravity" ? "antigravity" : "codex"
+      primaryPlatform: s?.primaryPlatform === "antigravity" ? "antigravity" : "codex",
+      lastFamily: ["small", "medium", "large", "extraLarge"].includes(s?.lastFamily) ? s.lastFamily : "small"
     };
-  } catch (_) { return { defaultMode: "auto", primaryPlatform: "codex" }; }
+  } catch (_) { return { defaultMode: "auto", primaryPlatform: "codex", lastFamily: "small" }; }
 }
 function saveSettings(s) {
   try { fm.writeString(fm.joinPath(cacheDir, "settings.json"), JSON.stringify(s)); } catch (_) {}
@@ -503,7 +529,11 @@ async function fetchAntigravity(force) {
   return failed;
 }
 
-const forceFetch = !config.runsInWidget;
+const rawParam = typeof args !== "undefined" ? args?.widgetParameter : "";
+const inWidget = Boolean(config.runsInWidget);
+const inApp = !inWidget && Boolean(config.runsInApp);
+const autoToggle = !inWidget && (!inApp || isToggleParam(rawParam) || (typeof args !== "undefined" && args?.queryParameters?.action === "toggle"));
+const forceFetch = inApp && !autoToggle;
 const [statusRes, historyRes, agRes] = await Promise.all([
   fetchData("status", forceFetch),
   fetchData("history", forceFetch),
@@ -610,17 +640,36 @@ function addMainMetric(parent, m, size, timerSize) {
 
 let settings = readSettings();
 let family = config.widgetFamily;
-if (!config.runsInWidget) {
+let quickToggled = false;
+let cancelled = false;
+if (inWidget) {
+  if (["small", "medium", "large", "extraLarge"].includes(family) && settings.lastFamily !== family) {
+    settings = { ...settings, lastFamily: family };
+    saveSettings(settings);
+  }
+} else if (autoToggle) {
+  settings = cycleSettings(settings, family);
+  saveSettings(settings);
+  family = ["small", "medium", "large", "extraLarge"].includes(family) ? family : (settings.lastFamily || "small");
+  quickToggled = true;
+} else {
   function modeDesc(s) {
     if (s.defaultMode === "both") return "全部尺寸双平台同屏";
     if (s.defaultMode === "codex") return "单平台：Codex";
     if (s.defaultMode === "antigravity") return "单平台：反重力";
     return `智能（中大号双平台 / 小号${s.primaryPlatform === "antigravity" ? "反重力" : "Codex"}）`;
   }
+  function nextModeLabel(s) {
+    const next = cycleSettings(s, s.lastFamily || "small");
+    if (next.defaultMode === "antigravity") return "反重力重置";
+    if (next.defaultMode === "both") return "双平台同屏";
+    return "Codex 重置";
+  }
   while (true) {
     const a = new Alert();
     a.title = "重置监测";
-    a.message = `当前默认：${modeDesc(settings)}\n可在主屏幕「编辑小组件 → Parameter」填 codex / antigravity / both 单独固定。`;
+    a.message = `当前默认：${modeDesc(settings)}\n桌面点小组件免菜单切换：背面 When Interacting 选「Run Script」，Parameter 填 toggle。`;
+    a.addAction(`一键切换 → ${nextModeLabel(settings)}`);
     a.addAction("预览小号");
     a.addAction("预览中号");
     a.addAction("预览大号");
@@ -628,10 +677,18 @@ if (!config.runsInWidget) {
     a.addAction(`检查脚本更新 · ${SCRIPT_VERSION}`);
     a.addCancelAction("取消");
     const choice = await a.presentSheet();
-    if (choice === 3) {
+    if (choice === -1) { cancelled = true; break; }
+    if (choice === 0) {
+      settings = cycleSettings(settings, family);
+      saveSettings(settings);
+      family = ["small", "medium", "large", "extraLarge"].includes(family) ? family : (settings.lastFamily || "small");
+      quickToggled = true;
+      break;
+    }
+    if (choice === 4) {
       const m = new Alert();
       m.title = "选择默认显示模式";
-      m.message = "Parameter 留空时按此设置显示。";
+      m.message = "Parameter 留空或填 toggle 时按此设置显示。";
       m.addAction("智能默认（小号单平台：Codex + 中大号双平台）");
       m.addAction("智能默认（小号单平台：反重力 + 中大号双平台）");
       m.addAction("始终单平台：Codex 重置");
@@ -639,23 +696,25 @@ if (!config.runsInWidget) {
       m.addAction("全部尺寸：双平台同屏");
       m.addCancelAction("返回");
       const pick = await m.presentSheet();
-      if (pick === 0) settings = { defaultMode: "auto", primaryPlatform: "codex" };
-      else if (pick === 1) settings = { defaultMode: "auto", primaryPlatform: "antigravity" };
-      else if (pick === 2) settings = { defaultMode: "codex", primaryPlatform: "codex" };
-      else if (pick === 3) settings = { defaultMode: "antigravity", primaryPlatform: "antigravity" };
-      else if (pick === 4) settings = { defaultMode: "both", primaryPlatform: settings.primaryPlatform };
+      const lastFamily = settings.lastFamily || "small";
+      if (pick === 0) settings = { defaultMode: "auto", primaryPlatform: "codex", lastFamily };
+      else if (pick === 1) settings = { defaultMode: "auto", primaryPlatform: "antigravity", lastFamily };
+      else if (pick === 2) settings = { defaultMode: "codex", primaryPlatform: "codex", lastFamily };
+      else if (pick === 3) settings = { defaultMode: "antigravity", primaryPlatform: "antigravity", lastFamily };
+      else if (pick === 4) settings = { defaultMode: "both", primaryPlatform: settings.primaryPlatform, lastFamily };
       if (pick >= 0 && pick <= 4) saveSettings(settings);
       continue;
     }
-    if (choice === 4) { await scriptUpdate(); continue; }
-    family = ["small", "medium", "large"][choice] || "medium";
+    if (choice === 5) { await scriptUpdate(); continue; }
+    family = ["small", "medium", "large"][choice - 1] || "medium";
     break;
   }
 }
 
+if (!cancelled) {
 family = ["small", "medium", "large", "extraLarge"].includes(family) ? family : "small";
 const small = family === "small", large = family === "large" || family === "extraLarge";
-const view = resolveViewMode(typeof args !== "undefined" ? args?.widgetParameter : "", family, settings);
+const view = resolveViewMode(rawParam, family, settings);
 
 const w = new ListWidget(), bg = new LinearGradient();
 if (view.mode === "single" && view.platform === "antigravity") {
@@ -665,8 +724,8 @@ if (view.mode === "single" && view.platform === "antigravity") {
 }
 bg.locations = [0, 0.5, 1]; bg.startPoint = new Point(0, 0); bg.endPoint = new Point(1, 1);
 w.backgroundGradient = bg;
-w.url = resolveWidgetURL(view, codexM, agM);
-w.refreshAfterDate = combinedNextRefresh(view, codexM, agM, now);
+if (shouldSetWidgetURL(rawParam)) w.url = resolveWidgetURL(view, codexM, agM);
+w.refreshAfterDate = quickToggled ? new Date(now + 1000) : combinedNextRefresh(view, codexM, agM, now);
 w.setPadding(small ? 10 : 12, small ? 14 : 16, small ? 10 : 12, small ? 14 : 16);
 w.spacing = 0;
 
@@ -740,6 +799,7 @@ if (view.mode === "both") {
 
     w.addSpacer();
     const foot = row(w);
+    foot.url = resolveWidgetURL(view, codexM, agM);
     text(foot, "Codex Resets · Antigravity ↗", 9, C.muted);
     foot.addSpacer();
     text(foot, anyStale ? "缓存 · 非个人额度" : "双源公告追踪", 9, C.muted);
@@ -818,6 +878,7 @@ if (view.mode === "both") {
     text(w, m.stale ? "缓存 · 点击查看来源" : "数据：" + meta.credit, 8, C.muted);
   } else {
     const foot = row(w);
+    foot.url = resolveWidgetURL(view, codexM, agM);
     text(foot, "数据：" + meta.credit, 9, C.muted);
     foot.addSpacer();
     text(foot, m.stale ? "缓存 · 非个人额度" : "公告追踪 · 非个人额度", 9, C.muted);
@@ -827,5 +888,6 @@ if (view.mode === "both") {
 Script.setWidget(w);
 if (!config.runsInWidget) {
   if (small) await w.presentSmall(); else if (large) await w.presentLarge(); else await w.presentMedium();
+}
 }
 Script.complete();
