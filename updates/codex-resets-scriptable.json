@@ -1,7 +1,7 @@
 {
   "product": "codex-resets-scriptable",
-  "version": "1.2.0",
-  "sha256": "0b7ca8a7f2ec50d915c191c39e2f40cd715a411d73c3039d973e536888293145",
-  "url": "https://raw.githubusercontent.com/SOSO-245/mac-desktop-widgets/de0f0ecdf2f61d65a152a6ac99b85077db54ed9e/projects/codex-resets/scriptable/CodexResets.js",
-  "notes": "1.2.0：新增反重力（Google Antigravity）重置监测与统计预测窗口；同时支持同卡双平台同屏、单平台跨界顶部提醒、小组件 Parameter（codex / antigravity / both）及应用内菜单切换。"
+  "version": "1.2.3",
+  "sha256": "5031384731821e171ac4c499d8e7a6c01a6a4cdcf254bd3ba517584a279ef066",
+  "url": "https://raw.githubusercontent.com/SOSO-245/mac-desktop-widgets/fd6867b3361a9bc790beb7c34e38b7861702a0ce/projects/codex-resets/scriptable/CodexResets.js",
+  "notes": "新增反重力团队预告与原帖、24 小时 / 3 天 / 5 天重置可能性等级，以及催重置爱心增速。样本足够时显示同频次日重置次数。"
 }
