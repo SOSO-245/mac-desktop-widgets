@@ -1,0 +1,68 @@
+{
+  "meta": {
+    "api_version": "v1",
+    "generated_at": "2026-12-05T22:08:26.164Z"
+  },
+  "data": [
+    {
+      "id": "2129336314948681895",
+      "kind": "reset",
+      "scope": "all",
+      "product": "antigravity",
+      "announced_at": "2026-12-05T22:05:13Z",
+      "source": {
+        "type": "x_post",
+        "author": "_mohansolo",
+        "url": "https://x.com/_mohansolo/status/2129336314948681895"
+      }
+    },
+    {
+      "id": "2127648858826223888",
+      "kind": "reset",
+      "scope": "gemini",
+      "product": "antigravity",
+      "announced_at": "2026-12-01T06:19:52Z",
+      "source": {
+        "type": "x_post",
+        "author": "_mohansolo",
+        "url": "https://x.com/_mohansolo/status/2127648858826223888"
+      }
+    },
+    {
+      "id": "gh-1890-policy",
+      "kind": "policy",
+      "scope": "all",
+      "product": "antigravity",
+      "announced_at": "2026-11-30T06:00:32Z",
+      "source": {
+        "type": "observed",
+        "author": null,
+        "url": null
+      }
+    },
+    {
+      "id": "2125851902009311306",
+      "kind": "reset",
+      "scope": "multi",
+      "product": "antigravity",
+      "announced_at": "2026-11-26T07:19:24Z",
+      "source": {
+        "type": "x_post",
+        "author": "_mohansolo",
+        "url": "https://x.com/_mohansolo/status/2125851902009311306"
+      }
+    },
+    {
+      "id": "2124960419429458207",
+      "kind": "reset",
+      "scope": "gemini",
+      "product": "antigravity",
+      "announced_at": "2026-11-23T20:16:58Z",
+      "source": {
+        "type": "x_post",
+        "author": "_mohansolo",
+        "url": "https://x.com/_mohansolo/status/2124960419429458207"
+      }
+    }
+  ]
+}
