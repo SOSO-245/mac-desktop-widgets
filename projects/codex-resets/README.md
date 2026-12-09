@@ -65,3 +65,8 @@ macOS 14+；当前发布为临时签名，未公证。运行时的私人配置�
 - **跨界面预测/计划特效提醒**：后台每分钟并发同步双平台数据。任一平台出现未确认的明确重置计划或重置预测时，当前卡片外框与菜单栏立即以对应平台同色电纹提醒，并提供一键 `查看` 与 `知道了` 确认按钮。
 - **内存占用优化与构建兼容**：移除每秒定时重建桌面卡片及浮窗 `NSHostingView.rootView` 的调用，改为响应式 SwiftUI 视图 + `TimelineView(.everyMinute)`，消除长时运行内存累积；`build.py` 新增仅有 CommandLineTools（无 `Xcode.app`）时的 `xcrun swiftc` 通用二进制构建支持。
 - **验证**：`ModelTests` 27 项、`OriginalPostTests` 10 项、`ReactionTests` 6649 项、`ReactionTransportTests`（双平台零写隔离校验）、`MenuCustomizationTests` 9 项与 `ElectricBorderTests` 12 张离屏渲染（360 帧）全部通过。
+
+## 1.5.1 状态栏全类型重置预告变色倒计时（2026-12-09）
+
+- 无论当前平台或跨平台收到哪种重置预告（Codex 明确计划、观察窗口 `active_watch`、反重力预测窗口开启前与高发窗口内），Mac 菜单栏文字及左侧图标均自动切换为对应平台专属色（Codex 粉红 / 反重力青蓝）并按秒倒计时；双平台同时触发预告时并排双色展示；桌面卡片点击“知道了”仅消除卡片电纹，不影响状态栏倒计时提醒。
+- 新增第 28 项专项测试覆盖全部预告场景及冷却期回落行为。
