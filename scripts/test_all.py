@@ -22,7 +22,7 @@ def run(slug):
             'codex-resets':[
                 ('original-post',['Sources/Model.swift','Tests/OriginalPostTests.swift']),
                 ('reaction',['Sources/ReactionModel.swift','Tests/ReactionTests.swift']),
-                ('reaction-transport',['Sources/ReactionModel.swift','Sources/LiveReactions.swift','Tests/ReactionTransportTests.swift']),
+                ('reaction-transport',['Sources/Model.swift','Sources/ReactionModel.swift','Sources/LiveReactions.swift','Tests/ReactionTransportTests.swift']),
             ],
             'lunar-calendar':[
                 ('birthday',['Sources/Model.swift','Sources/SolarTerms.swift','Sources/SharedState.swift','Tests/BirthdayReminderTests.swift']),
