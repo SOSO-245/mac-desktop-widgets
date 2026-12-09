@@ -52,6 +52,9 @@ import Foundation
   test(ReactionCrossing.nearestTarget(["home":home,"mac":CGRect(x:-180,y:0,width:164,height:164)],source:source)=="home")
   test(ReactionCrossing.nearestTarget(["mac":CGRect(x:360,y:0,width:164,height:164)],source:source)==nil)
   test(ReactionCrossing.nearestTarget([:],source:source)==nil)
+  let agNudgeData=try JSONSerialization.data(withJSONObject:["cycle":"2129336314948681895","count":5855,"since":"2026-12-05T22:05:13Z"])
+  let agNudge=try JSONDecoder().decode(ReactionCount.self,from:agNudgeData)
+  test(agNudge.cycle_id=="2129336314948681895" && agNudge.count==5855 && agNudge.valid)
   print("PASS \(checks) reaction delta and left-only crossing checks")
  }
 }

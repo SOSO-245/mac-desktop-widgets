@@ -73,6 +73,7 @@ private final class Harness {
     let defaults: UserDefaults
     let session: URLSession
     let store: ResetStore
+    let antigravityStore: AntigravityResetStore
     init() {
         defaults = UserDefaults(suiteName: suite)!
         let configuration = URLSessionConfiguration.ephemeral
@@ -80,6 +81,7 @@ private final class Harness {
         configuration.urlCache = nil
         session = URLSession(configuration: configuration)
         store = ResetStore(session: session, defaults: defaults)
+        antigravityStore = AntigravityResetStore(session: session, defaults: defaults)
     }
     deinit {
         session.invalidateAndCancel()
@@ -512,6 +514,81 @@ private enum ModelTests {
             }
             snapshot.status=ResetStatus(latestReset:nil,scheduledReset:nil,activeWatch:ActiveWatch(expiresAt:now.addingTimeInterval(60)),stats:stats)
             try check(ResetAttention.planKey(snapshot:snapshot,now:now)==nil,"Watch generated reminder")
+        }
+        try await run("Antigravity primary HTML, backup JSON fallback and offline cache protection") {
+            let h = Harness()
+            let primaryPath = "/zh-CN"
+            let backupPath = "/data/resets.json"
+            let now = date("2026-12-09T12:00:00Z")
+            StubURLProtocol.state.configure([
+                primaryPath: [.init(headers: ["ETag": "\"ag-v1\""], data: try fixture("antigravity-primary.html"))]
+            ])
+            let primary = await h.antigravityStore.load(force: true, now: now)
+            try check(primary.platform == .antigravity && primary.status?.stats.total == 6 && primary.issue == nil, "Primary Antigravity HTML did not decode")
+            try check(primary.history.first?.typeLabel == "Gemini 配额", "Antigravity scope label incorrect")
+            try check(ResetNavigation.originalPostURL(primary.status?.latestReset?.source.url) != nil, "Valid @_mohansolo URL rejected")
+
+            // Primary fails -> backup JSON succeeds (policy item must be filtered out)
+            StubURLProtocol.state.configure([
+                primaryPath: [.init(code: 503)],
+                backupPath: [.init(headers: ["ETag": "\"ag-bk\""], data: try fixture("antigravity-backup.json"))]
+            ])
+            let backup = await h.antigravityStore.load(force: true, now: now)
+            try check(backup.status?.stats.total == 4 && backup.issue == nil, "Backup JSON did not filter policy entries or load fallback")
+
+            // Both fail -> cached Antigravity snapshot preserved
+            StubURLProtocol.state.configure([
+                primaryPath: [.init(error: URLError(.notConnectedToInternet))],
+                backupPath: [.init(error: URLError(.notConnectedToInternet))]
+            ])
+            let offline = await h.antigravityStore.load(force: true, now: now)
+            try check(offline.status?.stats.total == 4 && offline.issue != nil, "Offline Antigravity fallback lost valid cache")
+        }
+        try await run("Antigravity forecast engine tiers, cross-platform alerts and routing") {
+            let h = Harness()
+            let html = try fixture("antigravity-primary.html")
+            StubURLProtocol.state.configure([
+                "/zh-CN": [.init(data: html), .init(data: html), .init(data: html)]
+            ])
+            // Latest is 2026-12-05T22:05:13Z, gaps ~ [4.66, 4.96, 2.46, 2.46, 3.40] -> median 3.40d
+            let coolingNow = date("2026-12-07T10:00:00Z") // ~1.5d elapsed -> ratio ~0.44
+            let cooling = await h.antigravityStore.load(force: true, now: coolingNow)
+            try check(cooling.forecast?.tier == .cooling && cooling.phase(at: coolingNow) == .noSchedule, "Cooling phase triggered forecast alert")
+            try check(ResetAttention.platformAlert(for: .antigravity, snapshot: cooling, now: coolingNow) == nil, "Cooling tier generated alert banner")
+
+            let windowNow = date("2026-12-08T18:00:00Z") // ~2.83d elapsed -> ratio ~0.83
+            let inWindow = await h.antigravityStore.load(force: true, now: windowNow)
+            try check(inWindow.forecast?.tier == .inWindow && inWindow.phase(at: windowNow) == .watching, "In-window phase did not activate")
+
+            let overdueNow = date("2026-12-10T12:00:00Z") // ~4.58d elapsed -> ratio ~1.35
+            let overdue = await h.antigravityStore.load(force: true, now: overdueNow)
+            try check(overdue.forecast?.tier == .overdue && overdue.phase(at: overdueNow) == .watching, "Overdue phase did not activate")
+
+            // Cross-platform alert resolution: viewing Codex while Antigravity enters forecast window
+            var codexCalm = try decodeSnapshot(fixture("status-live.json"))
+            let data = codexCalm.status!
+            codexCalm.status = ResetStatus(latestReset: data.latestReset, scheduledReset: nil, activeWatch: nil, stats: data.stats)
+            codexCalm.checkedAt = windowNow; codexCalm.generatedAt = windowNow
+
+            let crossBanner = ResetAttention.resolveBanner(viewing: .codex, codex: codexCalm, antigravity: inWindow, now: windowNow, acknowledged: [])
+            try check(crossBanner?.platform == .antigravity && crossBanner?.isCrossPlatform == true && crossBanner?.kind == .prediction, "Viewing Codex missed Antigravity cross-platform forecast")
+
+            // Acknowledge inWindow -> banner clears, then upgrades to overdue -> rearms automatically
+            let acked = ResetAttention.acknowledging(crossBanner!.key, in: [])
+            try check(ResetAttention.resolveBanner(viewing: .codex, codex: codexCalm, antigravity: inWindow, now: windowNow, acknowledged: acked) == nil, "Acknowledged forecast stayed active")
+            let rearmed = ResetAttention.resolveBanner(viewing: .codex, codex: codexCalm, antigravity: overdue, now: overdueNow, acknowledged: acked)
+            try check(rearmed?.platform == .antigravity && rearmed?.isCrossPlatform == true, "Upgrading from inWindow to overdue did not rearm alert")
+
+            // Viewing Antigravity while Codex has active_watch -> Codex cross-platform pink alert
+            codexCalm.status = ResetStatus(latestReset: data.latestReset, scheduledReset: nil, activeWatch: ActiveWatch(level: "strong", resetChancePercent: 80, expiresAt: coolingNow.addingTimeInterval(3600)), stats: data.stats)
+            codexCalm.checkedAt = coolingNow; codexCalm.generatedAt = coolingNow
+            let codexCross = ResetAttention.resolveBanner(viewing: .antigravity, codex: codexCalm, antigravity: cooling, now: coolingNow, acknowledged: [])
+            try check(codexCross?.platform == .codex && codexCross?.isCrossPlatform == true && codexCross?.title.contains("80%") == true, "Viewing Antigravity missed Codex active watch")
+
+            // Routing check for Antigravity
+            try check(ResetNavigation.websiteDestination(for: URL(string: "codexresets://website?platform=antigravity")!) == antigravityWebsite, "Antigravity route failed")
+            try check(ResetNavigation.websiteDestination(for: URL(string: "https://antigravity-reset.org/zh-CN")!) == antigravityWebsite, "Antigravity HTTPS route failed")
+            try check(ResetNavigation.websiteDestination(for: URL(string: "codexresets://website?platform=evil")!) == nil, "Invalid platform query was accepted")
         }
         print("\n\(passed) model, network and navigation tests passed. All HTTP requests used local URLProtocol stubs.")
     }
