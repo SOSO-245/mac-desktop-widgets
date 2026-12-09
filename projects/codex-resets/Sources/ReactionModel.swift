@@ -62,13 +62,48 @@ enum ReactionCrossing {
         return (CGPoint(x:origin.x+drift*lower,y:origin.y-rise*lower),(1-sqrt(1-lower))*1.9)
     }
 }
-struct ReactionCount:Decodable {
-    let cycle_id:String
-    let since:String?
-    let count:Int
-    var valid:Bool { !cycle_id.isEmpty && cycle_id.count<128 && count>=0 && count<=9_007_199_254_740_991 && (since==nil || date != nil) }
-    var date:Date? {guard let since else{return nil};let f=ISO8601DateFormatter();f.formatOptions=[.withInternetDateTime,.withFractionalSeconds];return f.date(from:since) ?? ISO8601DateFormatter().date(from:since)}
+
+struct ReactionCount: Decodable {
+    let cycle_id: String
+    let since: String?
+    let count: Int
+
+    enum CodingKeys: String, CodingKey {
+        case cycle_id
+        case cycle
+        case since
+        case count
+    }
+
+    init(cycle_id: String, since: String?, count: Int) {
+        self.cycle_id = cycle_id
+        self.since = since
+        self.count = count
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.count = try container.decode(Int.self, forKey: .count)
+        self.since = try container.decodeIfPresent(String.self, forKey: .since)
+        if let id = try container.decodeIfPresent(String.self, forKey: .cycle_id) {
+            self.cycle_id = id
+        } else {
+            self.cycle_id = try container.decode(String.self, forKey: .cycle)
+        }
+    }
+
+    var valid: Bool {
+        !cycle_id.isEmpty && cycle_id.count < 128 && count >= 0 && count <= 9_007_199_254_740_991 && (since == nil || date != nil)
+    }
+
+    var date: Date? {
+        guard let since else { return nil }
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f.date(from: since) ?? ISO8601DateFormatter().date(from: since)
+    }
 }
+
 struct ReactionTracker {
     var value:ReactionCount?
     mutating func accept(_ next:ReactionCount,animate:Bool)->Int {
