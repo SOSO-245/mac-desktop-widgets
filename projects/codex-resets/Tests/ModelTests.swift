@@ -459,12 +459,14 @@ private enum ModelTests {
             let fresh = ResetMenuDisplay.make(snapshot:snapshot,now:deadline.addingTimeInterval(-60))
             try check(first.text.hasSuffix("00:01:01") && next.text.hasSuffix("00:01:00"), "Countdown not ticking by seconds")
             try check(fresh.tone == .pink, "Fresh explicit schedule is not pink")
-            try check(ResetMenuDisplay.make(snapshot:snapshot,now:deadline).tone == .neutral, "Expired deadline remained green")
-            try check(ResetMenuDisplay.make(snapshot:snapshot,now:deadline).text == "重置待确认", "Expired deadline inferred another reset")
+            let expiredNotice = ResetMenuDisplay.make(snapshot:snapshot,now:deadline)
+            try check(expiredNotice.tone == .pink && expiredNotice.text == "00:00:00 待确认", "Fresh deadline awaiting confirmation lost colored notice")
             snapshot.issue = "offline"
             try check(ResetMenuDisplay.make(snapshot:snapshot,now:deadline.addingTimeInterval(-30)).tone == .neutral, "Cached schedule falsely confirmed")
+            try check(ResetMenuDisplay.make(snapshot:snapshot,now:deadline).tone == .neutral && ResetMenuDisplay.make(snapshot:snapshot,now:deadline).text == "重置待确认", "Offline expired deadline remained colored")
+            snapshot.issue = nil
             snapshot.status = ResetStatus(latestReset:nil,scheduledReset:ScheduledReset(id:"test",status:"scheduled",resetType:"regular",announcedAt:now,scheduledFor:nil),activeWatch:nil,stats:snapshot.status!.stats)
-            try check(ResetMenuDisplay.make(snapshot:snapshot,now:now).text == "重置时间待定", "Unknown date was fabricated")
+            try check(ResetMenuDisplay.make(snapshot:snapshot,now:now).tone == .pink && ResetMenuDisplay.make(snapshot:snapshot,now:now).text == "预告待定", "Undated notice was not colored")
             try check(ResetMenuDisplay.make(snapshot:.empty,now:now).text == "重置 —", "Empty state must not count down")
         }
         try await run("No schedule shows elapsed days and hours in green, never guesses a reset") {
@@ -478,7 +480,11 @@ private enum ModelTests {
             try check(ResetMenuDisplay.make(snapshot:snapshot,now:last.addingTimeInterval(3599)).text == "已重置 0 天 0 小时", "Partial hour must not round up")
             try check(ResetMenuDisplay.make(snapshot:snapshot,now:last.addingTimeInterval(3600)).text == "已重置 0 天 1 小时", "Exact hour boundary is incorrect")
             snapshot.status = ResetStatus(latestReset:nil,scheduledReset:nil,activeWatch:ActiveWatch(expiresAt:now.addingTimeInterval(60)),stats:stats)
-            try check(ResetMenuDisplay.make(snapshot:snapshot,now:now).text == display.text,"Watch must not invent a schedule")
+            let watchNotice = ResetMenuDisplay.make(snapshot:snapshot,now:now)
+            try check(watchNotice.tone == .pink && watchNotice.text == "预测窗 00:01:00", "Active watch must color and count down to expiry")
+            snapshot.issue = "offline"
+            try check(ResetMenuDisplay.make(snapshot:snapshot,now:now).tone == .green && ResetMenuDisplay.make(snapshot:snapshot,now:now).text == "缓存 · 已重置 2 天 0 小时", "Offline watch must fall back to elapsed cache")
+            snapshot.issue = nil
             snapshot.status = ResetStatus(latestReset:nil,scheduledReset:nil,activeWatch:nil,stats:ResetStats(total:0,lastResetAt:nil,daysSinceLast:nil,avgIntervalDays:nil))
             try check(ResetMenuDisplay.make(snapshot:snapshot,now:now).text == "上次重置时间未知","Missing history invented an elapsed duration")
         }
@@ -589,6 +595,61 @@ private enum ModelTests {
             try check(ResetNavigation.websiteDestination(for: URL(string: "codexresets://website?platform=antigravity")!) == antigravityWebsite, "Antigravity route failed")
             try check(ResetNavigation.websiteDestination(for: URL(string: "https://antigravity-reset.org/zh-CN")!) == antigravityWebsite, "Antigravity HTTPS route failed")
             try check(ResetNavigation.websiteDestination(for: URL(string: "codexresets://website?platform=evil")!) == nil, "Invalid platform query was accepted")
+        }
+        try await run("Status bar colors and counts down for every reset notice across platforms") {
+            let h = Harness()
+            let html = try fixture("antigravity-primary.html")
+            StubURLProtocol.state.configure(["/zh-CN": [.init(data: html), .init(data: html), .init(data: html)]])
+            let coolingNow = date("2026-12-07T10:00:00Z")
+            let windowNow = date("2026-12-08T18:00:00Z")
+            let overdueNow = date("2026-12-10T12:00:00Z")
+            let coolingAg = await h.antigravityStore.load(force: true, now: coolingNow)
+            let windowAg = await h.antigravityStore.load(force: true, now: windowNow)
+            let overdueAg = await h.antigravityStore.load(force: true, now: overdueNow)
+
+            var codexCalm = try decodeSnapshot(fixture("status-live.json"))
+            let baseStatus = codexCalm.status!
+            codexCalm.status = ResetStatus(latestReset: baseStatus.latestReset, scheduledReset: nil, activeWatch: nil, stats: baseStatus.stats)
+            codexCalm.checkedAt = coolingNow; codexCalm.generatedAt = coolingNow
+
+            // 1. No active notice on either platform -> green elapsed text
+            let calmMenu = ResetMenuDisplay.makeCrossPlatformAware(viewing: .codex, codex: codexCalm, antigravity: coolingAg, now: coolingNow, acknowledged: [])
+            try check(calmMenu.tone == .green && calmMenu.text.hasPrefix("Codex · 已重置"), "Calm status bar should remain green")
+
+            // 2. Codex explicit scheduled plan viewed from Antigravity -> pink countdown
+            let deadline = coolingNow.addingTimeInterval(61)
+            codexCalm.status = ResetStatus(latestReset: baseStatus.latestReset, scheduledReset: ScheduledReset(id: "p1", status: "scheduled", resetType: "regular", announcedAt: coolingNow, scheduledFor: deadline), activeWatch: nil, stats: baseStatus.stats)
+            let crossPlan1 = ResetMenuDisplay.makeCrossPlatformAware(viewing: .antigravity, codex: codexCalm, antigravity: coolingAg, now: coolingNow, acknowledged: [])
+            let crossPlan2 = ResetMenuDisplay.makeCrossPlatformAware(viewing: .antigravity, codex: codexCalm, antigravity: coolingAg, now: coolingNow.addingTimeInterval(1), acknowledged: [])
+            try check(crossPlan1.tone == .pink && crossPlan1.text == "Codex · 00:01:01" && crossPlan2.text == "Codex · 00:01:00", "Cross-platform Codex plan did not count down in pink")
+
+            // 3. Codex active_watch with chance% viewed from Antigravity -> pink countdown
+            codexCalm.status = ResetStatus(latestReset: baseStatus.latestReset, scheduledReset: nil, activeWatch: ActiveWatch(level: "strong", resetChancePercent: 80, expiresAt: coolingNow.addingTimeInterval(90)), stats: baseStatus.stats)
+            let watchCross = ResetMenuDisplay.makeCrossPlatformAware(viewing: .antigravity, codex: codexCalm, antigravity: coolingAg, now: coolingNow, acknowledged: [])
+            try check(watchCross.tone == .pink && watchCross.text == "Codex · 预测80% 00:01:30", "Codex active watch did not count down in pink")
+
+            // 4. Antigravity inWindow & overdue forecast viewed from Codex -> cyan countdown (both before peak start & inside peak window)
+            codexCalm.status = ResetStatus(latestReset: baseStatus.latestReset, scheduledReset: nil, activeWatch: nil, stats: baseStatus.stats)
+            codexCalm.checkedAt = windowNow; codexCalm.generatedAt = windowNow
+            let agWinMenu = ResetMenuDisplay.makeCrossPlatformAware(viewing: .codex, codex: codexCalm, antigravity: windowAg, now: windowNow, acknowledged: [])
+            try check(agWinMenu.tone == .cyan && agWinMenu.text.hasPrefix("反重力 · 窗口内 "), "Antigravity in-window notice did not count down in cyan")
+
+            codexCalm.checkedAt = overdueNow; codexCalm.generatedAt = overdueNow
+            let agOverMenu1 = ResetMenuDisplay.makeCrossPlatformAware(viewing: .codex, codex: codexCalm, antigravity: overdueAg, now: overdueNow, acknowledged: [])
+            let agOverMenu2 = ResetMenuDisplay.makeCrossPlatformAware(viewing: .codex, codex: codexCalm, antigravity: overdueAg, now: overdueNow.addingTimeInterval(1), acknowledged: [])
+            try check(agOverMenu1.tone == .cyan && agOverMenu1.text.hasPrefix("反重力 · 高概率 ") && agOverMenu1.text != agOverMenu2.text, "Antigravity overdue notice did not tick down by seconds in cyan")
+
+            // 5. Acknowledging card electric border must NOT silence status bar countdown
+            let banner = ResetAttention.resolveBanner(viewing: .codex, codex: codexCalm, antigravity: overdueAg, now: overdueNow, acknowledged: [])!
+            let acked = ResetAttention.acknowledging(banner.key, in: [])
+            try check(ResetAttention.resolveBanner(viewing: .codex, codex: codexCalm, antigravity: overdueAg, now: overdueNow, acknowledged: acked) == nil, "Card banner should clear after acknowledge")
+            let afterAckMenu = ResetMenuDisplay.makeCrossPlatformAware(viewing: .codex, codex: codexCalm, antigravity: overdueAg, now: overdueNow, acknowledged: acked)
+            try check(afterAckMenu.tone == .cyan && afterAckMenu.text == agOverMenu1.text, "Acknowledging card cleared status bar colored countdown")
+
+            // 6. Both platforms have active notices simultaneously -> dual colored segments
+            codexCalm.status = ResetStatus(latestReset: baseStatus.latestReset, scheduledReset: nil, activeWatch: ActiveWatch(level: "strong", resetChancePercent: 75, expiresAt: overdueNow.addingTimeInterval(120)), stats: baseStatus.stats)
+            let dualMenu = ResetMenuDisplay.makeCrossPlatformAware(viewing: .codex, codex: codexCalm, antigravity: overdueAg, now: overdueNow, acknowledged: [])
+            try check(dualMenu.segments.count == 3 && dualMenu.segments[0].tone == .pink && dualMenu.segments[2].tone == .cyan, "Dual-platform notices did not produce both pink and cyan segments")
         }
         print("\n\(passed) model, network and navigation tests passed. All HTTP requests used local URLProtocol stubs.")
     }
