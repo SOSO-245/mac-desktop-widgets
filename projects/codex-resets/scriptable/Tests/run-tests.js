@@ -3,6 +3,7 @@ const root = path.resolve(__dirname, '..'), source = fs.readFileSync(path.join(r
 const fixtures = {
   status: JSON.parse(fs.readFileSync(path.join(__dirname, 'Fixtures/status.json'), 'utf8')),
   history: JSON.parse(fs.readFileSync(path.join(__dirname, 'Fixtures/history.json'), 'utf8')),
+  rss: fs.readFileSync(path.join(root, "../Tests/Fixtures/resetwhen-preview.xml"), "utf8"),
   agPrimary: fs.readFileSync(path.join(__dirname, 'Fixtures/antigravity-primary.html'), 'utf8'),
   agBackup: JSON.parse(fs.readFileSync(path.join(__dirname, 'Fixtures/antigravity-backup.json'), 'utf8'))
 };
@@ -54,26 +55,29 @@ check('antigravity backup JSON filters non-reset policy events', () => {
   assert.equal(parsed.events.length, 4);
   assert(parsed.events.every(e => e.id !== 'gh-1890-policy'));
 });
-check('antigravity forecast tiers: cooling, inWindow, overdue', () => {
-  const ev = ctx.parseAntigravityHTML(fixtures.agPrimary);
+check('four-day history stays quiet across the old thresholds and screenshot timing', () => {
   const latest = Date.parse('2026-12-05T22:05:13Z');
-  const fcCool = ctx.antigravityForecast(ev, latest + 1.0 * 86400000);
-  assert.equal(fcCool.tier, 'cooling');
-  const fcWin = ctx.antigravityForecast(ev, latest + 3.2 * 86400000);
-  assert.equal(fcWin.tier, 'inWindow');
-  const fcOver = ctx.antigravityForecast(ev, latest + 5.0 * 86400000);
-  assert.equal(fcOver.tier, 'overdue');
-  const mWin = ctx.antigravityModel({ events: ev, generatedAt: latest, checkedAt: latest + 3.2 * 86400000, issue: false }, latest + 3.2 * 86400000);
-  assert.equal(mWin.phase, 'forecast');
-  assert.equal(mWin.watch, true);
+  const events = Array.from({length: 5}, (_, i) => ({ announced_at: new Date(latest - i * 4 * 86400000).toISOString() }));
+  for (const days of [0.5, 2.8, 3.6, 4.6, 8]) {
+    const now = latest + days * 86400000;
+    const m = ctx.antigravityModel({ events, generatedAt: now, checkedAt: now }, now);
+    assert.equal(m.median, 4);
+    assert.equal(m.phase, 'elapsed');
+    assert.equal(m.stale, false);
+    assert.equal(ctx.hasFreshPlan(m), false);
+    assert.equal(ctx.crossPlatformAlert('codex', null, m), null);
+  }
 });
-check('antigravity next peak window skips Sunday in Pacific Time', () => {
-  const sunMorning = Date.parse('2026-12-06T19:00:00Z'); // 2026-12-06 is Sunday 11:00 PT
-  const win = ctx.nextPeakWindow(sunMorning);
-  assert(win.peakStart > sunMorning);
-  const pt = ctx.ptParts(win.peakStart);
-  assert.notEqual(pt.weekday, 'Sun');
-  assert.equal(pt.hour, 10);
+check('site watch, cancelled plans and stale cache never interrupt the other platform', () => {
+  const s = current();
+  s.body.data.active_watch = { expires_at: new Date(t + 60000).toISOString() };
+  assert.equal(ctx.crossPlatformAlert('antigravity', ctx.model(s, null, t), null), null);
+  for (const phase of ['scheduled', 'awaiting', 'undated']) {
+    assert.equal(ctx.crossPlatformAlert('antigravity', { phase, stale: true }, null), null);
+    assert.equal(ctx.crossPlatformAlert('antigravity', { phase, stale: false }, null).platform, 'codex');
+  }
+  s.body.data.scheduled_reset = { status: 'cancelled', scheduled_for: new Date(t + 60000).toISOString() };
+  assert.equal(ctx.hasFreshPlan(ctx.model(s, null, t)), false);
 });
 check('view mode parameter and cross-platform alerts', () => {
   const m1 = ctx.resolveViewMode('antigravity', 'small', { defaultMode: 'auto', primaryPlatform: 'codex' });
@@ -84,11 +88,12 @@ check('view mode parameter and cross-platform alerts', () => {
   assert.equal(m3.mode, 'single'); assert.equal(m3.platform, 'codex');
   const m4 = ctx.resolveViewMode('both', 'small', { defaultMode: 'auto', primaryPlatform: 'codex' });
   assert.equal(m4.mode, 'both'); assert.equal(m4.platform, 'codex');
-  const alertAg = ctx.crossPlatformAlert('codex', { phase: 'elapsed' }, { forecast: { tier: 'overdue' } });
-  assert.equal(alertAg.platform, 'antigravity');
-  const alertCodex = ctx.crossPlatformAlert('antigravity', { phase: 'scheduled' }, { forecast: { tier: 'cooling' } });
+  const alertAg = ctx.crossPlatformAlert('codex', { phase: 'elapsed' }, { phase: 'elapsed', median: 4 });
+  assert.equal(alertAg, null);
+  const alertCodex = ctx.crossPlatformAlert('antigravity', { phase: 'scheduled' }, { phase: 'elapsed', median: 4 });
   assert.equal(alertCodex.platform, 'codex');
-  assert.equal(ctx.resolveWidgetURL({ mode: 'both', platform: 'codex' }, { phase: 'elapsed', watch: false }, { watch: true }), 'https://antigravity-reset.org/zh-CN');
+  assert.equal(ctx.resolveWidgetURL({ mode: 'both', platform: 'codex' }, { phase: 'elapsed', watch: false }, { watch: true }), 'https://codex-resets.com/zh-CN');
+  assert.equal(ctx.resolveWidgetURL({ mode: 'single', platform: 'antigravity' }, {}, {}), 'https://resetwhen.com/zh');
   assert.equal(ctx.shouldSetWidgetURL(''), false);
   assert.equal(ctx.shouldSetWidgetURL('codex,url'), true);
   assert.equal(ctx.resolveViewMode('antigravity,url', 'small', { defaultMode: 'auto', primaryPlatform: 'codex' }).platform, 'antigravity');
@@ -142,6 +147,10 @@ async function run(family, scenario, store = new Map(), widgetParameter = '', ex
       let kind = 'history';
       if (this.url.endsWith('status')) kind = 'status';
       else if (this.url.includes('antigravity-reset.org')) kind = 'ag_primary';
+      else if (this.url.endsWith('/api/nudge')) kind = 'hearts';
+      else if (this.url.endsWith('/api/gemini')) kind = 'nextreset';
+      else if (this.url.endsWith('/rss.xml')) kind = 'ag_feed';
+      else if (this.url === 'https://resetwhen.com/zh') kind = 'grade';
       else if (this.url.includes('resetgemini.com')) kind = 'ag_backup';
       const result = scenario(kind, this);
       if (result instanceof Error) throw result;
@@ -164,7 +173,7 @@ async function run(family, scenario, store = new Map(), widgetParameter = '', ex
   await vm.runInNewContext('(async()=>{' + source + '})()', environment);
   assert(finished); assert.equal(widgets.length, 1);
   if (/\b(?:url|open|web)\b/i.test(widgetParameter)) {
-    assert(['https://codex-resets.com/zh-CN', 'https://antigravity-reset.org/zh-CN'].includes(widgets[0].url));
+    assert(['https://codex-resets.com/zh-CN', 'https://resetwhen.com/zh'].includes(widgets[0].url));
   } else {
     assert.equal(widgets[0].url, undefined);
   }
@@ -177,6 +186,14 @@ async function run(family, scenario, store = new Map(), widgetParameter = '', ex
     return fixtures.agPrimary.replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z/g, iso => new Date(Date.parse(iso) + shiftMs).toISOString());
   };
   const fresh = (kind, agDays = 4.5) => {
+    if (kind === 'grade') return {body:'<h3>官方额外全员重置可能性</h3><div><span>明天前（24小时内）</span><span>中等</span></div><div><span>3 天内（12月12日前）</span><span>较高</span></div><div><span>5 天内（12月14日前）</span><span>很高</span></div>'};
+    if (kind === 'hearts') return {body:{cycle:'this-cycle', count:11518}};
+    if (kind === 'nextreset') return {code:503,body:''};
+    if (kind === 'ag_feed') {
+      const events = ctx.parseAntigravityHTML(shiftAgHTML(agDays));
+      const items = events.map((e,i) => '<item><title>Quota reset</title><link>https://x.com/_mohansolo/status/'+(100+i)+'</link><pubDate>'+new Date(e.announced_at).toUTCString()+'</pubDate><category>full_reset</category></item>');
+      return {body:'<rss version="2.0"><channel>'+items.join('')+'</channel></rss>'};
+    }
     if (kind === 'ag_primary') return { body: shiftAgHTML(agDays) };
     if (kind === 'ag_backup') return Error('backup not needed');
     const b = structuredClone(fixtures[kind]);
@@ -184,6 +201,66 @@ async function run(family, scenario, store = new Map(), widgetParameter = '', ex
     return { body: b };
   };
 
+  const widgetText = n => [n.value, ...(n.children || []).flatMap(widgetText)].filter(v => typeof v === 'string');
+  for (const family of ['small','medium','large']) {
+    const quiet = await run(family, kind => fresh(kind), new Map(), 'antigravity');
+    const labels = widgetText(quiet.widget);
+    check('24h grade and heart sampling visible on '+family, () => assert(labels.some(t=>t.includes('24h 中等 · 3天 较高 · 5天 很高')) && labels.includes('爱心采样中')));
+    const active = await run(family, kind => kind === 'ag_feed' ? {body:fixtures.rss} : fresh(kind), new Map(), 'antigravity');
+    check('official plan replaces grade on '+family, () => {
+      const labels = widgetText(active.widget);
+      assert(labels.includes('时间待定')); assert(!labels.some(t=>t.includes('24h 中等')));
+    });
+  }
+  check('RSS rules, trusted post, later reset and clear deadline', () => {
+    const t = Date.parse('2026-11-22T00:00:00Z'), read = xml=>ctx.readResetWhenRSS(xml,t);
+    assert.equal(read(fixtures.rss).plan.deadline,null);
+    const phrase='The team announced a follow-up reset once rollout completed';
+    for (const other of ['We may reset quotas','We will reset the cache','We will not reset quotas','Reset odds are high']) assert.equal(read(fixtures.rss.replace(phrase,other)).plan,null);
+    assert.equal(read(fixtures.rss.replace('_mohansolo/status/212384','another/status/212384')).plan,null);
+    assert.equal(read(fixtures.rss.replace(phrase,'We will reset Gemini quotas on 2026-11-23 12:30 UTC')).plan.deadline,Date.parse('2026-11-23T12:30:00Z'));
+    for(const [kind,title] of [['full_reset','Quota reset'],['limit_change','The reset was cancelled']]){
+      const item='<item><title>'+title+'</title><category>'+kind+'</category><link>https://x.com/_mohansolo/status/3</link><pubDate>Sat, 21 Nov 2026 09:18:00 GMT</pubDate></item>';
+      assert.equal(read(fixtures.rss.replace('</channel>',item+'</channel>')).plan,null);
+    }
+  });
+  check('NextReset uses the active primary post only', () => {
+    const old={kind:'reset',sourceUrl:'https://x.com/_mohansolo/status/1',announcedAt:'2026-11-17T00:00:00Z'};
+    const item={kind:'preview',sourceUrl:'https://x.com/_mohansolo/status/2',announcedAt:'2026-11-20T18:38:40Z',rawText:'Will issue a reset after rollout!'};
+    const read=active_preview=>ctx.readNextReset(JSON.stringify({product:'google_gemini',active_preview,latest_reset:old,data:[old,item]}),Date.now());
+    assert.equal(read(null).plan,null); assert.equal(read(item).plan.id,'2'); assert.equal(read({...item,rawText:'We may issue a reset'}).plan,null);
+  });
+  check('heart speed and matched subsequent resets are measured from real windows only', () => {
+    let log; const day=86400000, hour=3600000, start=Date.parse('2026-10-01T07:00:00Z'), dates=[start-day];
+    for(let d=0;d<13;d++){
+      log=ctx.recordHearts(log,{cycle:'a',count:d*30},start+d*day,true);
+      log=ctx.recordHearts(log,{cycle:'a',count:d*30+20},start+d*day+hour,true);
+      if(d%3===0) dates.push(start+d*day+9000000);
+    }
+    const now=start+12*day+hour, value=ctx.paceSummary(log,now,dates,true,false);
+    assert(value.pace.includes('20/时')); assert.equal(value.evidence,'同频次日重置 4/12');
+    ctx.recordHearts(log,{cycle:'a',count:0},now+300000,true); assert.equal(log.points.at(-1).count,380);
+    ctx.recordHearts(log,{cycle:'b',count:2},now+600000,true);
+    ctx.recordHearts(log,{cycle:'a',count:99999},now+900000,true);
+    assert.equal(ctx.paceSummary(log,now+900000,dates,true,false).pace,'爱心采样中');
+  });
+  for (const param of ['codex', 'antigravity', 'both']) {
+    for (const family of ['small', 'medium', 'large']) {
+      const preview = await run(family, kind => {
+        const response = fresh(kind, 6);
+        if (kind === 'status') {
+          response.body.data.scheduled_reset = null;
+          response.body.data.active_watch = { expires_at: new Date(Date.now() + 3600000).toISOString() };
+        }
+        return response;
+      }, new Map(), param);
+      const labels = widgetText(preview.widget);
+      check(param + ' ' + family + ' has no historical or watch alert', () => {
+        assert(!labels.some(v => /⚡|高概率|预测窗口|^提醒$/.test(v)));
+        assert(labels.some(v => v.includes('暂无') || v.includes('缓存')));
+      });
+    }
+  }
   for (const param of ['', 'codex', 'antigravity', 'both']) {
     for (const family of ['small', 'medium', 'large']) {
       for (const phase of ['elapsed', 'scheduled', 'awaiting', 'undated', 'offline']) {
@@ -203,7 +280,7 @@ async function run(family, scenario, store = new Map(), widgetParameter = '', ex
   }
 
   const first = await run('large', kind => fresh(kind, 4.5));
-  assert.equal(first.requests.length, 3);
+  assert.equal(first.requests.length, 6);
   const cached = await run('large', () => { throw Error('cache should prevent request'); }, first.store);
   check('fresh cache avoids repeat network', () => assert.equal(cached.requests.length, 0));
 
@@ -216,12 +293,20 @@ async function run(family, scenario, store = new Map(), widgetParameter = '', ex
   check('bad response preserves valid codex and antigravity cache', () => {
     const c = JSON.parse(preserved.store.get('/doc/CodexResetsMobile-v1/status.json'));
     assert.equal(c.body.data.stats.total, fixtures.status.data.stats.total);
-    const ag = JSON.parse(preserved.store.get('/doc/CodexResetsMobile-v1/antigravity.json'));
-    assert.equal(ag.events.length, 6);
+    const ag = JSON.parse(preserved.store.get('/doc/CodexResetsMobile-v1/resetwhen-feed.json'));
+    assert.equal(ag.value.events.length, 6);
   });
 
   const fallback = await run('medium', (kind) => {
-    if (kind === 'ag_primary') return { code: 503, body: 'unavailable' };
+    if (kind === 'grade') return {body:'<h3>官方额外全员重置可能性</h3><div><span>明天前（24小时内）</span><span>中等</span></div><div><span>3 天内（12月12日前）</span><span>较高</span></div><div><span>5 天内（12月14日前）</span><span>很高</span></div>'};
+    if (kind === 'hearts') return {body:{cycle:'this-cycle', count:11518}};
+    if (kind === 'nextreset') return {code:503,body:''};
+    if (kind === 'ag_feed') {
+      const events = ctx.parseAntigravityHTML(shiftAgHTML(agDays));
+      const items = events.map((e,i) => '<item><title>Quota reset</title><link>https://x.com/_mohansolo/status/'+(100+i)+'</link><pubDate>'+new Date(e.announced_at).toUTCString()+'</pubDate><category>full_reset</category></item>');
+      return {body:'<rss version="2.0"><channel>'+items.join('')+'</channel></rss>'};
+    }
+    if (kind === 'ag_primary' || kind === 'ag_feed') return { code: 503, body: 'unavailable' };
     if (kind === 'ag_backup') {
       const b = structuredClone(fixtures.agBackup);
       b.meta.generated_at = new Date().toISOString();
@@ -239,12 +324,16 @@ async function run(family, scenario, store = new Map(), widgetParameter = '', ex
   const again = await run('large', () => { throw Error('backoff should prevent request'); }, rate.store);
   check('429 backoff without old cache', () => assert.equal(again.requests.length, 0));
 
+  for (const [key,value] of first.store) {
+    const body = JSON.parse(value);
+    if (body.retryAt) { body.retryAt = 0; first.store.set(key, JSON.stringify(body)); }
+  }
   const notModified = await run('large', () => ({ code: 304, body: '' }), first.store);
   check('304 reuses validated body for both platforms', () => {
     const c = JSON.parse(notModified.store.get('/doc/CodexResetsMobile-v1/status.json'));
     assert(c.checkedAt > Date.now() - 10000);
     assert.equal(c.issue, false);
-    const ag = JSON.parse(notModified.store.get('/doc/CodexResetsMobile-v1/antigravity.json'));
+    const ag = JSON.parse(notModified.store.get('/doc/CodexResetsMobile-v1/resetwhen-feed.json'));
     assert(ag.checkedAt > Date.now() - 10000);
     assert.equal(ag.issue, false);
   });
@@ -269,7 +358,7 @@ async function run(family, scenario, store = new Map(), widgetParameter = '', ex
   });
   const tapUrl = await run('medium', kind => fresh(kind, 4.5), new Map(), 'both,url');
   check('explicit url parameter preserves widget url', () => {
-    assert(['https://codex-resets.com/zh-CN', 'https://antigravity-reset.org/zh-CN'].includes(tapUrl.widget.url));
+    assert(['https://codex-resets.com/zh-CN', 'https://resetwhen.com/zh'].includes(tapUrl.widget.url));
   });
   const toggleWidgetView = await run('small', kind => fresh(kind, 4.5), smallInit.store, 'toggle', { runsInWidget: true, runsInApp: false });
   assert.equal(ctx.resolveViewMode('toggle', 'small', JSON.parse(toggleWidgetView.store.get('/doc/CodexResetsMobile-v1/settings.json') || '{"defaultMode":"auto","primaryPlatform":"codex"}')).platform, 'codex');

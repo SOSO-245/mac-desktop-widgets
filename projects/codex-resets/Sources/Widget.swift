@@ -134,7 +134,7 @@ struct CodexResetsWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: resetsWidgetKind, provider: ResetProvider()) { ResetWidgetView(entry: $0) }
             .configurationDisplayName("Codex / 反重力重置")
-            .description("追踪 Codex 与反重力（Antigravity）官方重置公告、预测窗口与历史记录。")
+            .description("查看 Codex 重置计划与反重力历史记录。")
             .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
             .contentMarginsDisabled()
             .containerBackgroundRemovable(false)

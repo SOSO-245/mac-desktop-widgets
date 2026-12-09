@@ -167,29 +167,12 @@ struct ResetCard: View {
     private var stale: Bool { snapshot.isStale(at: now) && !snapshot.isSample }
     private var phase: ResetPhase { snapshot.phase(at: now) }
 
-    private var explicitPlan: Bool {
-        switch phase {
-        case .scheduled, .awaitingConfirmation: return true
-        default: return false
-        }
-    }
-
-    private var isCurrentPlatformAlerting: Bool {
-        if let alertBanner, !alertBanner.isCrossPlatform { return true }
-        return explicitPlan || phase == .watching
-    }
-
+    private var explicitPlan: Bool { snapshot.announcedPlan != nil }
+    private var highlightPlan: Bool { explicitPlan && !stale }
     private var effectiveAlertColor: Color? {
-        if let alertBanner { return alertBanner.platform.accentColor }
-        if explicitPlan { return currentAccent }
-        if phase == .watching && !stale && !snapshot.isSample { return currentAccent }
-        return nil
+        alertBanner?.platform.accentColor ?? (highlightPlan ? currentAccent : nil)
     }
-
-    private var shouldPlayElectricBorder: Bool {
-        if alertBanner != nil { return acknowledge != nil }
-        return explicitPlan && acknowledge != nil
-    }
+    private var shouldPlayElectricBorder: Bool { alertBanner != nil && acknowledge != nil }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -201,7 +184,7 @@ struct ResetCard: View {
                 }
                 .buttonStyle(.plain)
                 .focusEffectDisabled()
-                .accessibilityLabel("打开 \(activePlatform.shortTitle) 数据网站")
+                .accessibilityLabel("打开 \(activePlatform.shortTitle) 网站")
             } else {
                 mainContent
             }
@@ -374,20 +357,9 @@ struct ResetCard: View {
     }
 
     private var phaseHeading: some View {
-        let headingColor: Color = {
-            if let banner = alertBanner { return banner.platform.accentColor }
-            if explicitPlan || phase == .watching { return currentAccent }
-            return muted
-        }()
-        let headingText: String = {
-            if let banner = alertBanner {
-                if banner.isCrossPlatform { return banner.title }
-                if banner.kind == .explicitPlan && phase != .awaitingConfirmation { return "重置倒计时" }
-                return banner.title
-            }
-            return phaseTitle
-        }()
-        let isHighlighted = alertBanner != nil || explicitPlan || phase == .watching
+        let headingColor = effectiveAlertColor ?? muted
+        let headingText = alertBanner.flatMap { $0.isCrossPlatform ? $0.title : nil } ?? phaseTitle
+        let isHighlighted = effectiveAlertColor != nil
 
         return HStack(spacing: 4) {
             Text(headingText)
@@ -409,6 +381,9 @@ struct ResetCard: View {
                 .focusEffectDisabled()
                 .help("切换到\(banner.platform.title)界面")
             }
+            if let url = ResetNavigation.originalPostURL(snapshot.announcedPlan?.sourceURL) {
+                Link("预告原帖 ↗", destination: url).font(.system(size: 9)).buttonStyle(.plain)
+            }
             if let acknowledge {
                 let buttonColor = alertBanner?.platform.accentColor ?? currentAccent
                 Button(action: acknowledge) {
@@ -428,29 +403,14 @@ struct ResetCard: View {
     }
 
     private var phaseTitle: String {
-        if activePlatform == .antigravity {
-            switch phase {
-            case .scheduled: return stale ? "计划倒计时 · 缓存" : "计划重置倒计时"
-            case .awaitingConfirmation: return "已到计划时间"
-            case .unscheduledTime: return "已公布重置计划"
-            case .watching:
-                if let fc = snapshot.forecast {
-                    return fc.tier == .overdue ? "超期 · 高概率预测" : "已进入预测窗口"
-                }
-                return "预测窗口观察中"
-            case .noSchedule:
-                return snapshot.forecast == nil ? "暂无重置公告" : "预测冷却期"
-            case .unavailable:
-                return "公告追踪"
-            }
-        }
         switch phase {
         case .scheduled: return stale ? "计划倒计时 · 缓存" : "计划重置倒计时"
-        case .awaitingConfirmation: return "已到计划时间"
-        case .unscheduledTime: return "已公布重置计划"
-        case .watching: return "重置预测观察中"
-        case .noSchedule: return "暂无重置计划"
-        case .unavailable: return "公告追踪"
+        case .awaitingConfirmation: return stale ? "等待确认 · 缓存" : "已到计划时间"
+        case .unscheduledTime: return stale ? "时间待定 · 缓存" : "已公布重置计划"
+        case .watching, .noSchedule:
+            if activePlatform == .antigravity && !snapshot.bulletinAvailable { return "预告暂未更新" }
+            return stale ? "缓存 · 距上次重置" : "暂无重置预告"
+        case .unavailable: return activePlatform == .antigravity ? "预告暂未更新" : "公告追踪"
         }
     }
 
@@ -460,23 +420,17 @@ struct ResetCard: View {
             Text(timerInterval: now...max(now, date), countsDown: true, showsHours: true)
                 .font(.system(size: fontSize, weight: .light, design: .rounded))
                 .monospacedDigit()
-                .foregroundStyle(currentAccent)
+                .foregroundStyle(stale ? muted : currentAccent)
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
                 .frame(height: fontSize * 1.2, alignment: .leading)
                 .accessibilityLabel("距计划重置时间")
                 .accessibilityValue(Text(date, style: .relative))
         case .awaitingConfirmation:
-            stateText("待确认", fontSize).foregroundStyle(currentAccent)
+            stateText("待确认", fontSize)
         case .unscheduledTime:
             stateText("时间待定", fontSize - 5)
-        case .watching:
-            if activePlatform == .antigravity, let last = snapshot.status?.latestReset?.announcedAt {
-                elapsedNumberView(last: last, fontSize: fontSize, color: currentAccent)
-            } else {
-                stateText("观察中", fontSize - 3).foregroundStyle(currentAccent)
-            }
-        case .noSchedule:
+        case .watching, .noSchedule:
             if let last = snapshot.status?.latestReset?.announcedAt {
                 elapsedNumberView(last: last, fontSize: fontSize, color: primaryTint)
             } else {
@@ -499,33 +453,12 @@ struct ResetCard: View {
     private func stateText(_ value: String, _ size: CGFloat) -> some View {
         Text(value)
             .font(.system(size: size, weight: .light))
-            .foregroundStyle(explicitPlan ? currentAccent : primaryTint)
+            .foregroundStyle(stale ? muted : highlightPlan ? currentAccent : primaryTint)
             .lineLimit(1)
             .minimumScaleFactor(0.7)
     }
 
     private var detail: String {
-        if activePlatform == .antigravity {
-            switch phase {
-            case .scheduled(let date):
-                return "计划 " + formatted(date, "M月d日 HH:mm")
-            case .awaitingConfirmation:
-                return "等待源站确认执行"
-            case .unscheduledTime:
-                return "等待公布具体时间"
-            case .watching, .noSchedule:
-                if let fc = snapshot.forecast {
-                    if isSmall {
-                        return String(format: "中位%.1f天 · %@-%@", fc.medianDays, formatted(fc.nextPeakStart, "HH:mm"), formatted(fc.nextPeakEnd, "HH:mm"))
-                    } else {
-                        return String(format: "统计预测：中位 %.1f天 · 高发 %@–%@", fc.medianDays, formatted(fc.nextPeakStart, "MM/dd HH:mm"), formatted(fc.nextPeakEnd, "HH:mm"))
-                    }
-                }
-                return snapshot.status?.latestReset == nil ? "等待首条记录" : ""
-            case .unavailable:
-                return snapshot.issue == nil ? "正在读取公开数据" : "暂时无法连接"
-            }
-        }
         switch phase {
         case .scheduled(let date): return "计划 " + formatted(date, "M月d日 HH:mm")
         case .awaitingConfirmation: return "等待源站确认执行"
@@ -535,13 +468,36 @@ struct ResetCard: View {
                 return "站点预测概率约 \(pct)%，尚未确认"
             }
             return "站点观察，尚未确认"
-        case .noSchedule: return snapshot.status?.latestReset == nil ? "等待首条记录" : ""
-        case .unavailable: return snapshot.issue == nil ? "正在读取公开数据" : "暂时无法连接"
+        case .noSchedule:
+            if activePlatform == .antigravity { return snapshot.likelihoodText(at: now) }
+            return snapshot.status?.latestReset == nil ? "等待首条记录" : ""
+        case .unavailable:
+            if activePlatform == .antigravity { return snapshot.likelihoodText(at: now) }
+            return snapshot.issue == nil ? "正在读取公开数据" : "暂时无法连接"
+        }
+    }
+
+    private var showsForecast: Bool { activePlatform == .antigravity && !explicitPlan }
+    private var detailLine: Text {
+        guard showsForecast, let grades = snapshot.visibleGrades(at: now) else { return Text(detail) }
+        func level(_ value: String) -> Text {
+            let color: Color = value.contains("高") ? .mint : value.contains("低") ? muted : .yellow
+            return Text(value).foregroundColor(color).bold()
+        }
+        return Text("24h ") + level(grades.day) + Text(" · 3天 ") + level(grades.three) + Text(" · 5天 ") + level(grades.five)
+            + Text(snapshot.gradesAreCached(at: now) ? "（缓存）" : "")
+    }
+
+    @ViewBuilder private var heartLine: some View {
+        if showsForecast {
+            Text([snapshot.heartPace, snapshot.heartEvidence].compactMap { $0 }.joined(separator: " · "))
+                .font(.system(size: isSmall ? 8 : 9)).foregroundStyle(muted)
+                .lineLimit(1).minimumScaleFactor(0.7)
         }
     }
 
     private var smallContent: some View {
-        let compactHeadlineSize: CGFloat = (explicitPlan || !detail.isEmpty) ? 35 : 42
+        let compactHeadlineSize: CGFloat = showsForecast ? 31 : (explicitPlan || !detail.isEmpty) ? 35 : 42
         return VStack(alignment: .leading, spacing: 1) {
             if let liveWebsite {
                 Link(destination: liveWebsite) { headline(fontSize: compactHeadlineSize) }
@@ -552,16 +508,17 @@ struct ResetCard: View {
             }
             recentResetRow
             if !detail.isEmpty {
-                Text(detail)
+                detailLine
                     .font(.system(size: 8.5))
                     .foregroundStyle(muted)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
             }
+            heartLine
             Spacer(minLength: 0)
             if activity == nil {
                 smallContext
-                Text("数据：\(activePlatform.sourceCredit)")
+                Text(activePlatform.websiteCaption)
                     .font(.system(size: 8))
                     .foregroundStyle(muted.opacity(0.7))
             }
@@ -597,7 +554,7 @@ struct ResetCard: View {
 
     private var smallContext: some View {
         HStack(spacing: 3) {
-            Text(activePlatform == .antigravity ? "全站公告与预测" : "公告追踪").foregroundStyle(muted)
+            Text(activePlatform == .antigravity ? "全站重置记录" : "公告追踪").foregroundStyle(muted)
             Spacer(minLength: 0)
             Text(snapshot.isSample ? "示例" : snapshot.status == nil ? snapshot.freshness(at: now) : stale ? "缓存" : "非个人额度")
                 .foregroundStyle(muted.opacity(0.9))
@@ -610,8 +567,9 @@ struct ResetCard: View {
                 VStack(alignment: .leading, spacing: 3) {
                     headline(fontSize: 32)
                     if !detail.isEmpty {
-                        Text(detail).font(.system(size: 9)).foregroundStyle(muted).lineLimit(1).minimumScaleFactor(0.78)
+                        detailLine.font(.system(size: 9)).foregroundStyle(muted).lineLimit(1).minimumScaleFactor(0.78)
                     }
+                    heartLine
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 VStack(alignment: .trailing, spacing: 6) {
                     Text("当前时间").font(.system(size: 10)).foregroundStyle(muted)
@@ -637,9 +595,10 @@ struct ResetCard: View {
                 }
             }.padding(.top, 3)
             HStack(spacing: 2) {
-                Text(detail).lineLimit(1).minimumScaleFactor(0.8)
+                detailLine.lineLimit(1).minimumScaleFactor(0.8)
                 if case .scheduled = phase { Text("· " + (TimeZone.current.abbreviation() ?? TimeZone.current.identifier)) }
             }.font(.system(size: 10)).foregroundStyle(muted).padding(.top, 2)
+            heartLine
             HStack(spacing: 0) {
                 stat("最近一次", lastDate)
                 Spacer(minLength: 8)
@@ -685,9 +644,9 @@ struct ResetCard: View {
 
     private var standardFooter: some View {
         HStack(spacing: 4) {
-            Text("数据：\(activePlatform.sourceCredit)")
+            Text(activePlatform.websiteCaption)
             Spacer(minLength: 0)
-            Text(activePlatform == .antigravity ? "全站公告与预测 · 非个人额度" : "公告追踪 · 非个人额度")
+            Text(activePlatform == .antigravity ? "全站重置记录 · 非个人额度" : "公告追踪 · 非个人额度")
         }.font(.system(size: 8)).foregroundStyle(muted.opacity(0.8)).lineLimit(1).minimumScaleFactor(0.9)
     }
 

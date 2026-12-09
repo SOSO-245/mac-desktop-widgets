@@ -2,10 +2,10 @@
 // icon-color: teal; icon-glyph: history;
 // Codex & 反重力重置手机版 · Scriptable · 无需账户、密钥或电脑供数。
 // codex-resets-scriptable
-const SCRIPT_VERSION = "1.2.1";
-// 数据：codex-resets.com 与 antigravity-reset.org 社区公告；不代表个人账户额度。
+const SCRIPT_VERSION = "1.2.3";
+// 公告来自 Codex Resets、ResetWhen 和 NextReset。反重力 24 小时等级来自 ResetWhen。
 const WEBSITE = "https://codex-resets.com/zh-CN";
-const AG_WEBSITE = "https://antigravity-reset.org/zh-CN";
+const AG_HISTORY_URL = "https://antigravity-reset.org/zh-CN";
 const API = "https://codex-resets.com/api/v1/";
 const AG_BACKUP_API = "https://resetgemini.com/data/resets.json";
 const REFRESH_MS = 5 * 60 * 1000;
@@ -15,7 +15,7 @@ const HOUR = 3600000;
 const DAY = 86400000;
 const SITE_URLS = {
   codex: "https://codex-resets.com/zh-CN",
-  antigravity: "https://antigravity-reset.org/zh-CN"
+  antigravity: "https://resetwhen.com/zh"
 };
 function timestamp(value) {
   if (typeof value !== "string" || !/(Z|[+-]\d\d:\d\d)$/.test(value)) return null;
@@ -108,53 +108,7 @@ function quantile(sorted, q) {
   const base = Math.floor(pos), rest = pos - base;
   return base + 1 < sorted.length ? sorted[base] + rest * (sorted[base + 1] - sorted[base]) : sorted[base];
 }
-function ptParts(ms) {
-  try {
-    if (typeof Intl !== "undefined" && Intl.DateTimeFormat) {
-      const fmt = new Intl.DateTimeFormat("en-US", {
-        timeZone: "America/Los_Angeles",
-        year: "numeric", month: "2-digit", day: "2-digit",
-        hour: "2-digit", minute: "2-digit", second: "2-digit",
-        weekday: "short", hour12: false
-      });
-      const map = {};
-      for (const p of fmt.formatToParts(new Date(ms))) map[p.type] = p.value;
-      const hour = Number(map.hour) % 24;
-      return {
-        year: Number(map.year), month: Number(map.month), day: Number(map.day),
-        hour, minute: Number(map.minute), second: Number(map.second),
-        weekday: map.weekday
-      };
-    }
-  } catch (_) {}
-  const d = new Date(ms - 8 * HOUR);
-  const names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-  return {
-    year: d.getUTCFullYear(), month: d.getUTCMonth() + 1, day: d.getUTCDate(),
-    hour: d.getUTCHours(), minute: d.getUTCMinutes(), second: d.getUTCSeconds(),
-    weekday: names[d.getUTCDay()]
-  };
-}
-function nextPeakWindow(now) {
-  const baseMs = now - (ptParts(now).hour * 3600 + ptParts(now).minute * 60 + ptParts(now).second) * 1000;
-  for (let offset = 0; offset < 10; offset++) {
-    const approxMid = baseMs + offset * DAY + 12 * HOUR;
-    const p = ptParts(approxMid);
-    if (p.weekday === "Sun") continue;
-    const startGuess = approxMid - (p.hour - 10) * HOUR - p.minute * 60000 - p.second * 1000;
-    const ps = ptParts(startGuess);
-    const start = startGuess - (ps.hour - 10) * HOUR - ps.minute * 60000 - ps.second * 1000;
-    const end = start + 6 * HOUR;
-    if (end > now) return { peakStart: start, peakEnd: end };
-  }
-  const fallback = now + HOUR;
-  return { peakStart: fallback, peakEnd: fallback + 6 * HOUR };
-}
-function antigravityForecast(events, now) {
-  const sorted = (events || []).filter(e => {
-    const t = timestamp(e?.announced_at);
-    return t !== null && t <= now;
-  }).sort((a, b) => timestamp(b.announced_at) - timestamp(a.announced_at));
+function intervalStats(sorted) {
   if (sorted.length < 2) return null;
   const latest = timestamp(sorted[0].announced_at);
   const cutoff = latest - 45 * DAY;
@@ -169,11 +123,7 @@ function antigravityForecast(events, now) {
   const sortedGaps = [...gaps].sort((a, b) => a - b);
   const medianDays = quantile(sortedGaps, 0.5);
   const recentMeanDays = gaps.reduce((s, v) => s + v, 0) / gaps.length;
-  const elapsedDays = Math.max(0, (now - latest) / DAY);
-  const ratio = medianDays > 0 ? elapsedDays / medianDays : 0;
-  const tier = ratio > 1.15 ? "overdue" : ratio >= 0.70 ? "inWindow" : "cooling";
-  const { peakStart, peakEnd } = nextPeakWindow(now);
-  return { tier, medianDays, recentMeanDays, elapsedDays, ratio, peakStart, peakEnd };
+  return { medianDays, recentMeanDays };
 }
 function elapsed(ms) {
   const hours = Math.max(0, Math.floor(ms / HOUR));
@@ -184,7 +134,7 @@ function model(status, history, now) {
   const records = (history?.body?.data || []).filter(e => timestamp(e.announced_at) <= now)
     .sort((a,b) => timestamp(b.announced_at) - timestamp(a.announced_at)).slice(0,3);
   const result = {platform:"codex", phase:"unavailable", records, last:null, deadline:null, total:null, average:null,
-    median:null, forecast:null, checkedAt:status?.checkedAt || null, stale:!d || Boolean(status.issue), watch:false};
+    median:null, checkedAt:status?.checkedAt || null, stale:!d || Boolean(status.issue), watch:false};
   if (!d) return result;
   result.stale = result.stale || now - status.checkedAt > HOUR || now < status.checkedAt ||
     now - timestamp(status.body.meta.generated_at) > 6 * HOUR;
@@ -203,6 +153,147 @@ function model(status, history, now) {
   }
   return result;
 }
+function readHearts(body) {
+  if (typeof body !== "string" || body.length >= 262144) throw Error("爱心数据无效");
+  const json = JSON.parse(body), cycle = json.cycle_id ?? json.cycle;
+  if (typeof cycle !== "string" || !cycle || cycle.length >= 128 || !Number.isSafeInteger(json.count) || json.count < 0) throw Error("爱心数据无效");
+  return {cycle, count: json.count};
+}
+function hourlyPace(points) {
+  const end = points[points.length - 1];
+  if (!end) return null;
+  const candidates = points.filter(p => end.at-p.at >= 45*60000 && end.at-p.at <= 75*60000);
+  candidates.sort((a,b) => Math.abs(end.at-a.at-HOUR) - Math.abs(end.at-b.at-HOUR));
+  return candidates.length ? (end.count-candidates[0].count)*HOUR/(end.at-candidates[0].at) : null;
+}
+function paceBand(rate) { return rate < 1 ? -1 : Math.floor(Math.log2(rate)); }
+function recordHearts(log, reading, at, eligible) {
+  if (!log || !Array.isArray(log.points) || !Array.isArray(log.days)) log = {cycle:"", points:[], days:[], previousCycles:[]};
+  const last = log.points[log.points.length-1];
+  if (!reading || (last && at <= last.at)) return log;
+  if (reading.cycle !== log.cycle) {
+    if (log.previousCycles.includes(reading.cycle)) return log;
+    if (log.cycle) log.previousCycles = [...log.previousCycles, log.cycle].slice(-16);
+    log.cycle = reading.cycle; log.points = [];
+  } else if (last && (reading.count < last.count || at-last.at < 4*60000)) return log;
+  log.points = log.points.filter(p => at-p.at <= 90*60000);
+  log.points.push({at, count: reading.count});
+  log.days = log.days.filter(d => at-d.at <= 90*DAY);
+  const rate = hourlyPace(log.points), day = log.days[log.days.length-1];
+  if (eligible && rate !== null && (!day || at-day.at >= DAY)) log.days.push({at,band:paceBand(rate)});
+  return log;
+}
+function paceSummary(log, now, resetDates, coverage, failed) {
+  const end = log?.points?.[log.points.length-1], start = log?.points?.[0];
+  if (!end || now < end.at || now-end.at >= 30*60000) return {pace:"爱心待更新"};
+  const cache = failed || now-end.at > 15*60000 ? "（缓存）" : "";
+  const rate = hourlyPace(log.points);
+  if (rate === null) {
+    const minutes = Math.floor((end.at-start.at)/60000);
+    return {pace:(minutes >= 4 && minutes < 45 ? "♥ 近"+minutes+"分 +"+(end.count-start.count) : "爱心采样中")+cache};
+  }
+  const pace = "♥ 约"+Math.round(rate)+"/时"+cache;
+  if (!coverage || failed || !resetDates.length) return {pace};
+  const oldest = Math.min(...resetDates), settled = log.days.filter(d => d.at >= oldest && now-d.at >= DAY);
+  const followed = d => resetDates.some(at => at>d.at && at-d.at<=DAY);
+  const same = settled.filter(d => d.band === paceBand(rate)), positives = settled.filter(followed).length;
+  if (same.length<10 || positives<3 || settled.length-positives<3) return {pace};
+  return {pace, evidence:"同频次日重置 "+same.filter(followed).length+"/"+same.length};
+}
+
+function teamPost(url) {
+  return typeof url === "string" && url.match(/^https:\/\/(?:www\.)?(?:x|twitter)\.com\/(_mohansolo|_anshulr|antigravity|googleaidevs)\/status\/(\d+)\/?(?:\?[^#]*)?$/i);
+}
+function commitment(text) {
+  const uncertain = /\b(?:not|no|never|won['’]t|cannot|can['’]t|maybe|might|may|could|possibly|hope|rumou?r|if|prediction|unconfirmed|unlikely|denied|denies|whether|estimate[ds]?)\b|没有|不会|可能|猜测|尚未|如果|未确认/i;
+  const unrelated = /\breset\s+(?:(?:the|your|a|our|its)\s+)?(?:cache|password|device|token|settings|timer|connection)\b|\b(?:rolling window|resets? automatically|every (?:five|5) hours)\b/i;
+  const future = /\b(?:will|['’]ll|going to|plans? to)\s+(?:(?:also|again)\s+)?(?:reset\b|(?:issue|perform|do|trigger|roll out)\s+(?:a |another |the )?(?:quota )?reset\b)|\b(?:promis(?:e|ed)|announc(?:e|ed)|preview(?:ed)?|confirm(?:s|ed)?)\s+(?:a |an |the )?(?:upcoming|follow[- ]up|forthcoming|planned|future|another)\b[^.!?]{0,45}\breset\b|\b(?:quotas?|limits?)\s+will\s+(?:be\s+)?reset\b|\breset\s+(?:is scheduled for|will (?:occur|happen|take place))\b|(?:承诺|预告|确认将|宣布将).{0,26}重置/i;
+  return String(text || "").split(/[.!?\n。！？]/).find(line => !uncertain.test(line) && !unrelated.test(line) && future.test(line));
+}
+function announcedTime(statement) {
+  const match = statement.match(/\b(\d{4}-\d{2}-\d{2})[t ](\d{2}:\d{2})(?::(\d{2}))?\s*(z|utc|gmt|[+-]\d{2}:\d{2})\b/i);
+  if (!match) return null;
+  const zone = /^[+-]/.test(match[4]) ? match[4] : "Z";
+  return timestamp(match[1] + "T" + match[2] + ":" + (match[3] || "00") + zone);
+}
+function readResetWhenRSS(xml, now) {
+  if (typeof xml !== "string" || xml.length > 1000000 || /<!DOCTYPE/i.test(xml) ||
+      !/<rss\b[^>]*>\s*<channel\b/i.test(xml) || (xml.match(/<item\b/gi) || []).length !== (xml.match(/<\/item\s*>/gi) || []).length || !/<\/channel\s*>\s*<\/rss\s*>/i.test(xml)) throw Error("RSS 格式无效");
+  const decode = value => value.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/&(amp|lt|gt|quot|apos|#39|#x27);/gi, (_, k) =>
+      ({ amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", "#39": "'", "#x27": "'" })[k.toLowerCase()]);
+  const events = [], plans = [], seen = new Set();
+  let cancelledAt = -Infinity;
+  for (const part of xml.matchAll(/<item\b[^>]*>([\s\S]*?)<\/item\s*>/gi)) {
+    const field = name => decode(part[1].match(new RegExp("<" + name + "(?:\\s[^>]*)?>([\\s\\S]*?)</" + name + "\\s*>", "i"))?.[1] || "").trim();
+    const url = field("link"), match = teamPost(url);
+    const date = Date.parse(field("pubDate"));
+    if (!match || !Number.isFinite(date) || date > now || seen.has(match[2])) continue;
+    const id = match[2]; seen.add(id);
+    const category = field("category").toLowerCase(), body = field("description");
+    if (["forecast", "prediction", "rumor", "watch"].includes(category)) continue;
+    if (category === "full_reset") {
+      const models = body.match(/\bModels:\s*([^|]*)/i)?.[1] || "";
+      events.push({ id, reset_type: /\ball\b/i.test(models) ? "ag_all" : models.includes(",") ? "ag_multi" : "ag_gemini",
+        announced_at: new Date(date).toISOString(), source_url: url });
+    }
+    const copy = (field("title") + ". " + body.split(" | ")[0]).toLowerCase();
+    if (/(?:cancel(?:led|ed|ling)|call(?:ed)? off)\b[^.!?]{0,50}\breset\b|\breset\b[^.!?]{0,35}\b(?:cancelled|canceled|called off)\b|取消.{0,12}重置/i.test(copy)) {
+      cancelledAt = Math.max(cancelledAt, date); continue;
+    }
+    const statement = commitment(copy);
+    if (statement) {
+      plans.push({id, announcedAt: date, deadline: timestamp(field("scheduledFor")) ?? announcedTime(statement), url});
+    }
+  }
+  events.sort((a, b) => timestamp(b.announced_at) - timestamp(a.announced_at));
+  if (!events.length && !plans.length && !Number.isFinite(cancelledAt)) throw Error("RSS 没有可核对的记录");
+  const last = events.length ? timestamp(events[0].announced_at) : -Infinity;
+  const plan = plans.filter(p => p.announcedAt >= last && p.announcedAt > cancelledAt).sort((a,b) => b.announcedAt-a.announcedAt)[0] || null;
+  return {events, plan, cancelledAt: Number.isFinite(cancelledAt) ? cancelledAt : null};
+}
+
+function readNextReset(body, now) {
+  if (typeof body !== "string" || body.length > 2000000) throw Error("NextReset 数据无效");
+  const packet = JSON.parse(body);
+  if (packet?.product !== "google_gemini" || !("active_preview" in packet) || !packet.latest_reset || !Array.isArray(packet.data)) throw Error("NextReset 数据无效");
+  const events = [], seen = new Set();
+  for (const item of [packet.latest_reset, ...packet.data]) {
+    const match = teamPost(item?.sourceUrl), date = timestamp(item?.announcedAt);
+    if (item?.kind !== "reset" || !match || date === null || date > now || seen.has(match[2])) continue;
+    seen.add(match[2]);
+    events.push({id: match[2], reset_type: "ag_gemini", announced_at: item.announcedAt, source_url: item.sourceUrl});
+  }
+  events.sort((a,b) => timestamp(b.announced_at) - timestamp(a.announced_at));
+  if (!events.length) throw Error("NextReset 没有可核对的重置记录");
+  const preview = packet.active_preview, match = teamPost(preview?.sourceUrl);
+  const date = timestamp(preview?.announcedAt), statement = commitment(preview?.rawText);
+  const plan = preview?.kind === "preview" && match && statement && date !== null && date <= now && date >= timestamp(events[0].announced_at)
+    ? {id: match[2], announcedAt: date, deadline: announcedTime(statement), url: preview.sourceUrl} : null;
+  return {events, plan};
+}
+
+function readResetWhenRating(html) {
+  if (typeof html !== "string" || html.length > 3000000) throw Error("预测页格式无效");
+  const text = html.replace(/<!--[\s\S]*?-->|<script\b[^>]*>[\s\S]*?<\/script\s*>|<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, " ")
+    .replace(/<[^>]+>|&nbsp;|&#160;/gi, " ");
+  const heading = "官方额外全员重置可能性", start = text.indexOf(heading);
+  const section = start < 0 ? "" : text.slice(start + heading.length, start + heading.length + 900);
+  function grade(horizon) {
+    const levels = "(极低|很低|较低|偏低|低|中等偏高|中等偏低|中等|一般|较高|偏高|很高|极高|高)(?=\\s|$)";
+    const match = section.match(new RegExp(horizon + levels));
+    if (!match) throw Error("重置等级暂未更新");
+    return match[1];
+  }
+  const dayHorizon = "\\s*天内\\s*(?:[（(][^（）()]{0,40}[）)])?\\s*";
+  return {day: grade("24\\s*小时(?:内)?\\s*[）)]?\\s*"), three: grade("3"+dayHorizon), five: grade("5"+dayHorizon)};
+}
+function ratingText(value, now) {
+  if (!value?.value || !Number.isFinite(value.checkedAt) || now < value.checkedAt-60000 || now-value.checkedAt >= DAY) return "24h / 3天 / 5天 等级待更新";
+  const g = value.value;
+  return "24h "+g.day+" · 3天 "+g.three+" · 5天 "+g.five + (value.issue || now-value.checkedAt > HOUR ? "（缓存）" : "");
+}
+
 function antigravityModel(record, now) {
   const valid = (record?.events || []).filter(e => {
     const t = timestamp(e?.announced_at);
@@ -217,29 +308,25 @@ function antigravityModel(record, now) {
     total: valid.length ? valid.length : null,
     average: null,
     median: null,
-    forecast: null,
     checkedAt: record?.checkedAt || null,
-    stale: !valid.length || Boolean(record?.issue),
+    stale: (!valid.length && !record?.plan) || Boolean(record?.issue),
     watch: false
   };
-  if (!valid.length) return result;
+  if (!valid.length && !record?.plan) return result;
   const genAt = Number.isFinite(record.generatedAt) ? record.generatedAt : result.last;
   result.stale = result.stale || !Number.isFinite(record.checkedAt) || now - record.checkedAt > HOUR ||
     now < record.checkedAt || (genAt && now - genAt > 6 * HOUR);
-  const fc = antigravityForecast(valid, now);
-  result.forecast = fc;
-  if (fc) {
-    result.average = fc.recentMeanDays;
-    result.median = fc.medianDays;
-    if (fc.tier === "overdue" || fc.tier === "inWindow") {
-      result.phase = "forecast";
-      result.watch = true;
-    } else {
-      result.phase = "elapsed";
-    }
-  } else {
-    result.phase = result.last === null ? "unknown" : "elapsed";
+  const intervals = intervalStats(valid);
+  if (intervals) {
+    result.average = intervals.recentMeanDays;
+    result.median = intervals.medianDays;
   }
+  const plan = record?.plan;
+  if (plan) {
+    result.deadline = plan.deadline;
+    result.phase = result.deadline === null ? "undated" : result.deadline > now ? "scheduled" : "awaiting";
+    result.planURL = plan.url;
+  } else { result.phase = "elapsed"; }
   return result;
 }
 const PARAM_MODIFIERS = ["url", "open", "web", "toggle", "switch", "cycle", "切换"];
@@ -280,24 +367,21 @@ function cycleSettings(settings, family) {
   }
   return { ...settings, defaultMode: "codex", primaryPlatform: "codex", lastFamily: fam };
 }
+function hasFreshPlan(m) {
+  return Boolean(m && !m.stale && ["scheduled", "undated", "awaiting"].includes(m.phase));
+}
 function crossPlatformAlert(viewingPlatform, codexM, agM) {
-  if (viewingPlatform === "codex") {
-    if (agM?.forecast?.tier === "overdue") return { platform: "antigravity", text: "⚡ 反重力超期高概率 · 关注重置" };
-    if (agM?.forecast?.tier === "inWindow") return { platform: "antigravity", text: "⚡ 反重力进入预测窗口" };
-    return null;
-  }
-  if (codexM?.phase === "scheduled") return { platform: "codex", text: "⚡ Codex 已公布重置计划" };
-  if (codexM?.phase === "awaiting") return { platform: "codex", text: "⚡ Codex 已到点等待确认" };
-  if (codexM?.phase === "undated") return { platform: "codex", text: "⚡ Codex 已有待定重置计划" };
-  if (codexM?.watch) return { platform: "codex", text: "⚡ Codex 观察窗口活跃" };
-  return null;
+  const platform = viewingPlatform === "codex" ? "antigravity" : "codex";
+  const other = platform === "codex" ? codexM : agM;
+  if (!hasFreshPlan(other)) return null;
+  const name = platform === "codex" ? "Codex" : "反重力";
+  const message = { scheduled: "已公布重置计划", undated: "重置时间待定", awaiting: "已到计划时间，待确认" };
+  return { platform, text: "⚡ " + name + " " + message[other.phase] };
 }
 function resolveWidgetURL(view, codexM, agM) {
-  if (view.mode === "single") return SITE_URLS[view.platform] || SITE_URLS.codex;
-  const codexHot = codexM && (codexM.phase === "scheduled" || codexM.phase === "awaiting" || codexM.phase === "undated" || codexM.watch);
-  const agHot = Boolean(agM?.watch);
-  if (agHot && !codexHot) return SITE_URLS.antigravity;
-  if (codexHot && !agHot) return SITE_URLS.codex;
+  if (view.mode === "both" && hasFreshPlan(codexM) !== hasFreshPlan(agM)) {
+    return hasFreshPlan(codexM) ? SITE_URLS.codex : SITE_URLS.antigravity;
+  }
   return SITE_URLS[view.platform] || SITE_URLS.codex;
 }
 function retryTime(header, now) {
@@ -309,7 +393,7 @@ function retryTime(header, now) {
 function nextRefresh(m, now) {
   const dates = [now + REFRESH_MS];
   if (m.phase === "scheduled" && m.deadline) dates.push(m.deadline);
-  if ((m.phase === "elapsed" || m.phase === "forecast") && m.last !== null) {
+  if (m.phase === "elapsed" && m.last !== null) {
     dates.push(m.last + (Math.floor((now - m.last) / HOUR) + 1) * HOUR);
   }
   return new Date(Math.max(now + 1000, Math.min(...dates)));
@@ -452,7 +536,7 @@ async function fetchAntigravity(force) {
   let backupRetryAt = old?.backupRetryAt || 0;
   if (retryAt <= now) {
     try {
-      const req = new Request(AG_WEBSITE);
+      const req = new Request(AG_HISTORY_URL);
       req.timeoutInterval = 8;
       req.headers = {Accept:"text/html", "Cache-Control":"no-cache"};
       if (old?.etag && old?.events?.length) req.headers["If-None-Match"] = old.etag;
@@ -529,19 +613,73 @@ async function fetchAntigravity(force) {
   return failed;
 }
 
+async function fetchTracker(kind, url, accept, lifetime, force, parse) {
+  const path = fm.joinPath(cacheDir, kind + ".json"), now = Date.now();
+  let old;
+  try { if (fm.fileExists(path)) old = JSON.parse(fm.readString(path)); } catch (_) {}
+  if (old?.retryAt > now) return {...old, issue:true};
+  if (!force && old?.value && !old.issue && now >= old.checkedAt && now-old.checkedAt < lifetime) return old;
+  let retryAt = now + 60000;
+  try {
+    const req = new Request(url);
+    req.timeoutInterval = 10;
+    req.headers = {Accept:accept};
+    if (old?.value && old.etag) req.headers["If-None-Match"] = old.etag;
+    const body = await req.loadString(), code = req.response?.statusCode;
+    if (code === 429) retryAt = retryTime(header(req.response,"retry-after"), now);
+    if ((code !== 200 && code !== 304) || (code === 304 && !old?.value)) throw Error("更新失败");
+    const value = code === 304 ? old.value : parse(body, now);
+    const result = {value, checkedAt:now, etag:header(req.response,"etag") || (code === 304 ? old.etag : null), issue:false, retryAt:0};
+    saveCache(kind,result); return result;
+  } catch (_) {
+    const failed = {...(old || {}), issue:true, retryAt};
+    saveCache(kind,failed); return failed;
+  }
+}
+
+
 const rawParam = typeof args !== "undefined" ? args?.widgetParameter : "";
 const inWidget = Boolean(config.runsInWidget);
 const inApp = !inWidget && Boolean(config.runsInApp);
 const autoToggle = !inWidget && (!inApp || isToggleParam(rawParam) || (typeof args !== "undefined" && args?.queryParameters?.action === "toggle"));
 const forceFetch = inApp && !autoToggle;
-const [statusRes, historyRes, agRes] = await Promise.all([
-  fetchData("status", forceFetch),
-  fetchData("history", forceFetch),
-  fetchAntigravity(forceFetch)
+const [statusRes, historyRes, bulletin, secondary, grade, hearts] = await Promise.all([
+  fetchData("status", forceFetch), fetchData("history", forceFetch),
+  fetchTracker("resetwhen-feed", "https://resetwhen.com/rss.xml", "application/rss+xml, application/xml, text/xml", REFRESH_MS, forceFetch, readResetWhenRSS),
+  fetchTracker("nextreset", "https://nextreset.net/api/gemini", "application/json", REFRESH_MS, forceFetch, readNextReset),
+  fetchTracker("resetwhen-grades", SITE_URLS.antigravity, "text/html", 15*60000, forceFetch, readResetWhenRating),
+  fetchTracker("ag-hearts", "https://resetgemini.com/api/nudge", "application/json", REFRESH_MS, forceFetch, readHearts)
 ]);
+const sources = [bulletin, secondary].filter(source => source.value);
+const recentSources = sources.filter(source => !source.issue);
+const seenPosts = new Set(), history = [];
+for (const source of sources) {
+  for (const event of source.value.events) {
+    if (!seenPosts.has(event.id)) { seenPosts.add(event.id); history.push(event); }
+  }
+}
+const lastChecked = Math.max(0, ...(recentSources.length ? recentSources : sources).map(source => source.checkedAt));
+const agRes = history.length ? {events: history, checkedAt: lastChecked, generatedAt: lastChecked, issue: !recentSources.length} : await fetchAntigravity(forceFetch);
+const lastReset = Math.max(-Infinity, ...(agRes.events || []).map(event => timestamp(event.announced_at) ?? -Infinity));
+const cancelledAt = Math.max(-Infinity, ...sources.map(source => source.value.cancelledAt ?? -Infinity));
+const announced = recentSources.map(source => source.value.plan).filter(plan => plan && plan.announcedAt >= lastReset && plan.announcedAt > cancelledAt);
+announced.sort((a, b) => b.announcedAt - a.announcedAt || Number(b.deadline != null) - Number(a.deadline != null));
+if (announced.length) Object.assign(agRes, {plan: announced[0], checkedAt: lastChecked, generatedAt: lastChecked, issue: false});
 const now = Date.now();
 const codexM = model(statusRes, historyRes, now);
 const agM = antigravityModel(agRes, now);
+agM.bulletinAvailable = recentSources.length > 0;
+agM.rating = ratingText(grade, now);
+const heartFile = fm.joinPath(cacheDir, "ag-heart-pace.json");
+let heartLog;
+try { if (fm.fileExists(heartFile)) heartLog = JSON.parse(fm.readString(heartFile)); } catch (_) {}
+const eligible = recentSources.length > 0 && !agM.planURL && Number.isFinite(lastReset) && now-lastReset > HOUR;
+const previousReading = heartLog?.points?.[heartLog.points.length-1]?.at;
+heartLog = recordHearts(heartLog, hearts.issue ? null : hearts.value, hearts.checkedAt, eligible);
+if (hearts.value && !hearts.issue && previousReading !== hearts.checkedAt) saveCache("ag-heart-pace", heartLog);
+const pulse = paceSummary(heartLog, now, history.map(e => timestamp(e.announced_at)), recentSources.length > 0, Boolean(hearts.issue));
+agM.heartPace = pulse.pace;
+agM.heartEvidence = pulse.evidence;
 
 const C = {
   white: new Color("F5F7FF"),
@@ -567,11 +705,6 @@ function formatDate(time) {
   const d = new Date(time), p = n => String(n).padStart(2, "0");
   return `${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
-function formatShortTime(time) {
-  if (time === null || !Number.isFinite(time)) return "—";
-  const d = new Date(time), p = n => String(n).padStart(2, "0");
-  return `${p(d.getHours())}:${p(d.getMinutes())}`;
-}
 function timeLabel(time) { return time ? formatDate(time).split(" ")[1] : "待更新"; }
 function rule(parent) { const s = parent.addStack(); s.size = new Size(0, 1); s.backgroundColor = new Color("FFFFFF", 0.13); }
 function stat(parent, title, value, color = C.white) {
@@ -579,46 +712,34 @@ function stat(parent, title, value, color = C.white) {
 }
 function platformMeta(p) {
   return p === "antigravity"
-    ? { name: "反重力重置", short: "反重力", accent: C.cyan, credit: "Antigravity Reset ↗" }
-    : { name: "Codex 重置", short: "Codex", accent: C.pink, credit: "Codex Resets ↗" };
+    ? { name: "反重力重置", short: "反重力", accent: C.cyan, credit: "预测：ResetWhen ↗" }
+    : { name: "Codex 重置", short: "Codex", accent: C.pink, credit: "数据：Codex Resets ↗" };
 }
 function headingText(m) {
-  if (m.platform === "antigravity" && m.phase === "forecast") {
-    return m.forecast?.tier === "overdue" ? "高概率预测窗口" : "进入预测窗口";
-  }
+  if (m.platform === "antigravity" && !m.planURL) return m.bulletinAvailable ? "暂无明确预告" : "预告暂未更新";
   return {
     scheduled: "计划重置倒计时",
     awaiting: "已到计划时间",
     undated: "已有重置计划",
-    forecast: "进入预测窗口",
-    elapsed: "已重置",
+    elapsed: "距上次重置",
     unknown: "暂无重置记录",
     unavailable: "暂时无法更新"
   }[m.phase] || "暂无重置记录";
 }
 function primaryTint(m) {
   if (m.stale) return C.dim;
-  if (m.platform === "codex" && (m.phase === "scheduled" || m.phase === "awaiting" || m.phase === "undated" || m.watch)) return C.pink;
-  if (m.platform === "antigravity" && m.watch) return C.cyan;
+  if (hasFreshPlan(m)) return platformMeta(m.platform).accent;
   return C.green;
 }
 function subtitleText(m) {
-  if (m.platform === "codex") {
-    if (m.deadline !== null) return "计划 " + formatDate(m.deadline);
-    if (m.watch) return "观察中 · 尚无明确计划";
-    if (m.phase === "unavailable") return "打开脚本重试";
-    if (m.phase === "undated") return "等待公布具体时间";
-    return "暂无重置计划";
-  }
+  if (m.platform === "antigravity" && !m.planURL) return m.rating;
   if (m.phase === "unavailable") return "打开脚本重试";
-  if (m.forecast) {
-    const fc = m.forecast;
-    const pct = Math.round(fc.ratio * 100);
-    if (fc.tier === "overdue") return `超期 · 已达中位 ${pct}%`;
-    if (fc.tier === "inWindow") return `美西高峰 ${formatDate(fc.peakStart).split(" ")[0]} ${formatShortTime(fc.peakStart)}`;
-    return `冷却中 · 中位 ${fc.medianDays.toFixed(1)} 天`;
-  }
-  return "等待更多重置记录";
+  if (m.deadline !== null) return (m.stale ? "缓存计划 " : "计划 ") + formatDate(m.deadline);
+  if (m.phase === "undated") return m.stale ? "缓存 · 计划时间待定" : "等待公布具体时间";
+  if (m.stale) return "缓存 · 等待更新";
+  if (m.watch) return "站点观察 · 暂无重置预告";
+  if (m.median !== null) return "暂无预告 · 历史中位 " + m.median.toFixed(1) + " 天";
+  return "暂无重置预告";
 }
 function addMainMetric(parent, m, size, timerSize) {
   const tint = primaryTint(m);
@@ -632,7 +753,7 @@ function addMainMetric(parent, m, size, timerSize) {
     return;
   }
   let value = "—";
-  if (m.phase === "elapsed" || m.phase === "forecast") value = m.last !== null ? elapsed(now - m.last) : "—";
+  if (m.phase === "elapsed") value = m.last !== null ? elapsed(now - m.last) : "—";
   else if (m.phase === "awaiting") value = "等待确认";
   else if (m.phase === "undated") value = "时间待定";
   text(parent, value, size, tint, true);
@@ -744,12 +865,12 @@ if (view.mode === "both") {
       text(top, "●", 8, meta.accent, true);
       text(top, meta.short, 10, C.dim, true);
       top.addSpacer();
-      text(top, pm.watch ? "提醒" : (pm.phase === "scheduled" ? "计划" : "正常"), 9, primaryTint(pm), true);
+      text(top, pm.platform === "antigravity" && !pm.planURL ? ratingText(grade, now) : pm.phase === "unavailable" ? "待更新" : pm.stale ? "缓存" : hasFreshPlan(pm) ? "有计划" : "暂无预告", 9, primaryTint(pm), true);
       addMainMetric(box, pm, 16, 17);
       if (idx === 0) { w.addSpacer(4); rule(w); w.addSpacer(4); }
     }
     w.addSpacer();
-    text(w, "Codex · 反重力 ↗", 8, C.muted);
+    text(w, agM.heartEvidence ? agM.heartPace + " · " + agM.heartEvidence : agM.heartPace, 8, C.muted);
   } else {
     const head = row(w, 6);
     text(head, "⟳", 17, C.green, true);
@@ -767,13 +888,16 @@ if (view.mode === "both") {
       text(titleRow, "●", 9, meta.accent, true);
       text(titleRow, meta.name, 11, C.white, true);
       titleRow.addSpacer();
-      text(col, headingText(pm), 9, C.dim);
+      if (pm.planURL) {
+        const source = row(col); source.url = pm.planURL;
+        text(source, headingText(pm) + " ↗", 9, C.dim);
+      } else { text(col, headingText(pm), 9, C.dim); }
       addMainMetric(col, pm, 18, 19);
       text(col, subtitleText(pm), 9, C.dim);
       const summary = pm.platform === "codex"
         ? `累计 ${pm.total === null ? "—" : pm.total + " 次"} · 均值 ${pm.average === null ? "—" : pm.average.toFixed(1) + "天"}`
         : `统计 ${pm.total === null ? "—" : pm.total + " 次"} · 中位 ${pm.median === null ? "—" : pm.median.toFixed(1) + "天"}`;
-      text(col, summary, 8, C.muted);
+      text(col, pm.platform === "antigravity" && !pm.planURL ? [pm.heartPace, pm.heartEvidence].filter(Boolean).join(" · ") : summary, 8, C.muted);
     }
 
     if (large) {
@@ -799,8 +923,10 @@ if (view.mode === "both") {
 
     w.addSpacer();
     const foot = row(w);
-    foot.url = resolveWidgetURL(view, codexM, agM);
-    text(foot, "Codex Resets · Antigravity ↗", 9, C.muted);
+    for (const platform of ["codex", "antigravity"]) {
+      const shortcut = row(foot); shortcut.url = SITE_URLS[platform];
+      text(shortcut, platform === "codex" ? "Codex Resets ↗" : "  ResetWhen ↗", 9, C.muted);
+    }
     foot.addSpacer();
     text(foot, anyStale ? "缓存 · 非个人额度" : "双源公告追踪", 9, C.muted);
   }
@@ -821,12 +947,13 @@ if (view.mode === "both") {
   w.addSpacer(large ? 10 : 5);
 
   const main = large || small ? w : row(w, 12);
-  const primary = large || small ? main : column(main, 3);
+  const primary = large || small ? main : column(main, 2);
   text(primary, headingText(m), small ? 10 : 11, C.dim);
   if (large || small) primary.addSpacer(3);
   addMainMetric(primary, m, small ? 21 : large ? 30 : 25, small ? 24 : large ? 32 : 26);
   if (large || small) primary.addSpacer(4);
   text(primary, subtitleText(m), small ? 9 : 10, C.dim);
+  if (m.platform === "antigravity" && !m.planURL) text(primary, [m.heartPace, m.heartEvidence].filter(Boolean).join(" · "), 8, C.dim);
 
   if (!small && !large) {
     const side = column(main, 4);
@@ -875,11 +1002,15 @@ if (view.mode === "both") {
   if (small) {
     text(w, m.last !== null ? "上次 " + formatDate(m.last) : timeLabel(m.checkedAt), 9, C.dim);
     w.addSpacer(3);
-    text(w, m.stale ? "缓存 · 点击查看来源" : "数据：" + meta.credit, 8, C.muted);
+    text(w, m.stale ? "缓存 · 点击查看来源" : meta.credit, 8, C.muted);
   } else {
     const foot = row(w);
-    foot.url = resolveWidgetURL(view, codexM, agM);
-    text(foot, "数据：" + meta.credit, 9, C.muted);
+    const tracker = row(foot); tracker.url = resolveWidgetURL(view, codexM, agM);
+    text(tracker, meta.credit, 9, C.muted);
+    if (m.planURL) {
+      const post = row(foot); post.url = m.planURL;
+      text(post, "  预告原帖 ↗", 9, C.dim);
+    }
     foot.addSpacer();
     text(foot, m.stale ? "缓存 · 非个人额度" : "公告追踪 · 非个人额度", 9, C.muted);
   }

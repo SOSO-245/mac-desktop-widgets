@@ -140,28 +140,18 @@ OpenAPI 声明的错误 JSON 类型为 `application/problem+json`，包含 `type
 
 ---
 
-# 反重力（Google Antigravity）数据来源与预测口径（1.5.0 新增）
+# 反重力数据
 
-反重力模式追踪谷歌 Antigravity 工程负责人 Varun Mohan（`@_mohansolo`）在 X 发布的**全站免费配额重置公告**，以及基于历史公告拟合的统计概率预测窗口。该数据与个人 5 小时 / 7 天账号实时剩余额度无关。
+| 卡片内容 | 来源 | 取值 |
+| --- | --- | --- |
+| 团队预告及已发生重置 | [ResetWhen RSS](https://resetwhen.com/rss.xml) | 核对团队 X 原帖、公告措辞、类别与发布时间。明确时间只取自预告。 |
+| 当前预告复核 | [NextReset JSON](https://nextreset.net/api/gemini) | 读取当前预告、团队原话与原帖。用历史已发生重置校正预告状态。 |
+| 未来 24 小时、3 天和 5 天全员重置可能性 | [ResetWhen 中文页](https://resetwhen.com/zh) | 读取可能性面板的「明天前（24小时内）」「3 天内」「5 天内」三个独立等级。 |
+| 催重置爱心累计数 | [ResetGemini](https://resetgemini.com/zh/) | 只读请求 GET /api/nudge 获取周期和计数。Mac 用户点击爱心时才向该站提交一次催更。 |
+| 备用历史 | [Antigravity Reset](https://antigravity-reset.org/zh-CN) 和 [ResetGemini 历史](https://resetgemini.com/data/resets.json) | 仅补充已发生记录。 |
 
-## 已核验的公开接口
+RSS 和当前预告约 5 分钟刷新，等级约 15 分钟刷新。重置已经发生、预告取消或来源失联时停止主动提醒。缓存等级标明「缓存」，超过 24 小时显示待更新。
 
-1. **重置与预测主源**：`https://antigravity-reset.org/zh-CN`
-   - 免登录中文追踪站（支持 `Last-Modified` / `If-Modified-Since` 条件请求）。
-   - 解析页面内嵌结构化 `<script type="application/json" id="agr-resets-json">`，读取每次官方重置的 `id`、`iso_utc`、`scope`（`gemini` / `multi` / `all`）及 `@_mohansolo` X 原帖直链。
-2. **重置备份兜底源**：`https://resetgemini.com/data/resets.json`
-   - 公开 `CC BY 4.0` JSON 接口，支持 `ETag` 条件请求；主源不可用时自动筛选 `kind == "reset"` 且 `product == "antigravity"` 的记录作为兜底。
-3. **实时催更计数接口**：`https://resetgemini.com/api/nudge`
-   - 只读 `GET` 返回当前周期计数 `{"cycle": "...", "count": Int, "since": Date}`（每 30 秒只读轮询，同周期正增量自动飘起电光青蓝爱心）。
-   - 仅当用户主动点击爱心按钮时发送 `POST {"cycle": String, "n": 1}`，防在途连点且失败不自动重试；演示与测试模式零网络写入。
+同轮计数采样间隔至少 4 分钟。最近两次读数的时间差达到 45–75 分钟时，用增量除以实际间隔折算小时速度。切换周期重新采样。倒退读数、失败请求和重复缓存不会产生新增点赞。
 
-## 统计概率预测模型
-
-与 `antigravity-reset.org` 保持同一统计口径（`AntigravityForecastEngine`）：
-- **近期高频样本**：取最近一次重置前 45 天内的官方全站重置记录（若不足 4 条则取最近 6 条），计算相邻重置间隔的中位数 `medianDays` 与均值 `recentMeanDays`。
-- **三档概率状态**（`ratio = elapsedDays / medianDays`）：
-  - `cooling`（`ratio < 0.70`）：冷却期，不触发电纹特效；
-  - `inWindow`（`0.70 ≤ ratio ≤ 1.15`）：已进入预测窗口，触发电光青蓝电纹提醒；
-  - `overdue`（`ratio > 1.15`）：超期高概率窗口，触发电光青蓝电纹提醒（从 `inWindow` 升级到 `overdue` 会重新提醒）。
-- **高发时段**：结合太平洋时间（`America/Los_Angeles`，自动适配夏令时）工作日 10:00–16:00 PT（排除周日）按本地时区换算下一高发窗口。
-
+设备保存最近 90 天的独立样本，每 24 小时最多选一个有速度、无明确预告的观察点，排除刚公布重置的一小时。将每个观察点与之后 24 小时内的已发生重置对照，按每小时点赞速度的两倍区间归组（不足 1 单独成组）。相近速度至少有 10 次完整观察、且所有完整观察中至少有 3 次命中和 3 次未命中，显示同频的命中次数与样本总数。站点可能性等级和爱心观察各自标注。

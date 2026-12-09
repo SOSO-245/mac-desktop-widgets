@@ -1,7 +1,10 @@
 import Foundation
 
 let resetsWebsite = URL(string: "https://codex-resets.com/zh-CN")!
-let antigravityWebsite = URL(string: "https://antigravity-reset.org/zh-CN")!
+let antigravityWebsite = URL(string: "https://resetwhen.com/zh")!
+let antigravityFeedURL = URL(string: "https://resetwhen.com/rss.xml")!
+let nextResetFeedURL = URL(string: "https://nextreset.net/api/gemini")!
+let antigravityHistoryURL = URL(string: "https://antigravity-reset.org/zh-CN")!
 let resetsWidgetKind = "CodexResetsWidget"
 
 enum ResetPlatform: String, CaseIterable, Codable {
@@ -25,7 +28,8 @@ enum ResetPlatform: String, CaseIterable, Codable {
     var menuPrefix: String { self == .codex ? "Codex" : "反重力" }
     var website: URL { self == .codex ? resetsWebsite : antigravityWebsite }
     var widgetRouteURL: URL { URL(string: "codexresets://website?platform=\(rawValue)")! }
-    var sourceCredit: String { self == .codex ? "Codex Resets ↗" : "Antigravity Reset ↗" }
+    var sourceCredit: String { self == .codex ? "Codex Resets ↗" : "ResetWhen ↗" }
+    var websiteCaption: String { self == .codex ? "数据：\(sourceCredit)" : "预测：\(sourceCredit)" }
     var other: ResetPlatform { self == .codex ? .antigravity : .codex }
 }
 
@@ -46,7 +50,7 @@ enum ResetNavigation {
         if url == widgetURL || url == resetsWebsite || url == ResetPlatform.codex.widgetRouteURL {
             return resetsWebsite
         }
-        if url == antigravityWebsite || url == ResetPlatform.antigravity.widgetRouteURL {
+        if url == antigravityWebsite || url == antigravityHistoryURL || url == ResetPlatform.antigravity.widgetRouteURL {
             return antigravityWebsite
         }
         return nil
@@ -81,6 +85,7 @@ struct ScheduledReset: Codable {
     let resetType: String
     let announcedAt: Date
     let scheduledFor: Date?
+    var sourceURL: String? = nil
 }
 struct ActiveWatch: Codable, Equatable {
     var level: String? = nil
@@ -110,26 +115,20 @@ struct ResetStatus: Codable {
     let stats: ResetStats
 }
 
-enum ForecastTier: String, Codable, Equatable {
-    case cooling
-    case inWindow
-    case overdue
-}
-
-struct ResetForecast: Equatable {
-    let tier: ForecastTier
+struct ResetIntervalStats: Equatable {
     let medianDays: Double
     let recentMeanDays: Double
-    let elapsedDays: Double
-    let ratio: Double
-    let nextPeakStart: Date
-    let nextPeakEnd: Date
-
-    var isActionable: Bool { tier == .inWindow || tier == .overdue }
 }
 
 enum ResetPhase: Equatable {
     case scheduled(Date), awaitingConfirmation, unscheduledTime, watching, noSchedule, unavailable
+}
+
+struct ForecastGrades: Codable {
+    let day: String
+    let three: String
+    let five: String
+    var text: String { "24h " + day + " · 3天 " + three + " · 5天 " + five }
 }
 
 struct ResetSnapshot {
@@ -140,21 +139,51 @@ struct ResetSnapshot {
     var issue: String?
     var isSample = false
     var platform: ResetPlatform = .codex
-    var forecast: ResetForecast? = nil
+    var intervalStats: ResetIntervalStats? = nil
+    var bulletinAvailable = true
+    var grades: ForecastGrades?
+    var likelihoodAt: Date?
+    var likelihoodCached = false
+    var heartPace = "爱心待更新"
+    var heartEvidence: String?
+
+    func visibleGrades(at now: Date) -> ForecastGrades? {
+        // The macOS minute timeline may precede a just-completed fetch by up to 60 seconds.
+        guard let likelihoodAt, (-60..<86400).contains(now.timeIntervalSince(likelihoodAt)) else { return nil }
+        return grades
+    }
+
+    func gradesAreCached(at now: Date) -> Bool {
+        likelihoodCached || likelihoodAt.map { now.timeIntervalSince($0) > 3600 } == true
+    }
+
+    func likelihoodText(at now: Date) -> String {
+        guard let grades = visibleGrades(at: now) else { return "24h / 3天 / 5天 等级待更新" }
+        return grades.text + (gradesAreCached(at: now) ? "（缓存）" : "")
+    }
 
     static let empty = ResetSnapshot(status: nil, history: [], checkedAt: nil, generatedAt: nil, issue: nil)
     static func empty(for platform: ResetPlatform) -> ResetSnapshot {
-        ResetSnapshot(status: nil, history: [], checkedAt: nil, generatedAt: nil, issue: nil, isSample: false, platform: platform, forecast: nil)
+        ResetSnapshot(status: nil, history: [], checkedAt: nil, generatedAt: nil, issue: nil, isSample: false, platform: platform, intervalStats: nil)
+    }
+
+    var announcedPlan: ScheduledReset? {
+        guard let plan = status?.scheduledReset, plan.status == "scheduled" else { return nil }
+        return plan
+    }
+
+    func freshPlan(at now: Date) -> ScheduledReset? {
+        guard !isSample, !isStale(at: now) else { return nil }
+        return announcedPlan
     }
 
     func phase(at now: Date) -> ResetPhase {
         guard let status else { return .unavailable }
-        if let scheduled = status.scheduledReset, scheduled.status == "scheduled" {
+        if let scheduled = announcedPlan {
             guard let deadline = scheduled.scheduledFor else { return .unscheduledTime }
             return deadline > now ? .scheduled(deadline) : .awaitingConfirmation
         }
         if let watch = status.activeWatch, let expiresAt = watch.expiresAt, expiresAt > now { return .watching }
-        if let forecast, forecast.isActionable { return .watching }
         return .noSchedule
     }
 
@@ -191,7 +220,7 @@ struct ResetSnapshot {
                 issue: nil,
                 isSample: true,
                 platform: .codex,
-                forecast: nil
+                intervalStats: nil
             )
         } else {
             let source = ResetSource(type: "x_post", author: "_mohansolo", url: "https://x.com/_mohansolo/status/2129336314948681895")
@@ -200,13 +229,13 @@ struct ResetSnapshot {
             let events = offsets.enumerated().map { index, days in
                 ResetEvent(id: "ag-sample-\(index)", resetType: types[index], announcedAt: now.addingTimeInterval(-days * 86400), source: source)
             }
-            let fc = AntigravityForecastEngine.compute(events: events, now: now)
+            let intervals = ResetIntervalStats.compute(events: events)
             return ResetSnapshot(
                 status: ResetStatus(
                     latestReset: events[0],
                     scheduledReset: nil,
                     activeWatch: nil,
-                    stats: ResetStats(total: 16, lastResetAt: events[0].announcedAt, daysSinceLast: 4.6, avgIntervalDays: fc?.recentMeanDays ?? 4.1)
+                    stats: ResetStats(total: 16, lastResetAt: events[0].announcedAt, daysSinceLast: 4.6, avgIntervalDays: intervals?.recentMeanDays)
                 ),
                 history: Array(events.prefix(3)),
                 checkedAt: now,
@@ -214,7 +243,7 @@ struct ResetSnapshot {
                 issue: nil,
                 isSample: true,
                 platform: .antigravity,
-                forecast: fc
+                intervalStats: intervals
             )
         }
     }
@@ -242,7 +271,7 @@ enum ResetJSON {
     }
 }
 
-enum AntigravityForecastEngine {
+extension ResetIntervalStats {
     static func quantile(_ sorted: [Double], _ q: Double) -> Double {
         guard !sorted.isEmpty else { return 0 }
         if sorted.count == 1 { return sorted[0] }
@@ -255,27 +284,7 @@ enum AntigravityForecastEngine {
         return sorted[base]
     }
 
-    static func nextPeakWindow(now: Date) -> (Date, Date) {
-        var cal = Calendar(identifier: .gregorian)
-        let ptZone = TimeZone(identifier: "America/Los_Angeles") ?? TimeZone(secondsFromGMT: -28800)!
-        cal.timeZone = ptZone
-        let baseDay = cal.startOfDay(for: now)
-        for offset in 0..<10 {
-            guard let day = cal.date(byAdding: .day, value: offset, to: baseDay) else { continue }
-            if cal.component(.weekday, from: day) == 1 { continue } // Sunday has 0 historical drops
-            var startComps = cal.dateComponents([.year, .month, .day], from: day)
-            startComps.hour = 10; startComps.minute = 0; startComps.second = 0
-            var endComps = startComps
-            endComps.hour = 16
-            if let start = cal.date(from: startComps), let end = cal.date(from: endComps), end > now {
-                return (start, end)
-            }
-        }
-        let fallback = now.addingTimeInterval(3600)
-        return (fallback, fallback.addingTimeInterval(6 * 3600))
-    }
-
-    static func compute(events: [ResetEvent], now: Date) -> ResetForecast? {
+    static func compute(events: [ResetEvent]) -> ResetIntervalStats? {
         let sorted = events.sorted { $0.announcedAt > $1.announcedAt }
         guard sorted.count >= 2 else { return nil }
         let latest = sorted[0].announcedAt
@@ -289,21 +298,219 @@ enum AntigravityForecastEngine {
         let sortedGaps = gaps.sorted()
         let median = quantile(sortedGaps, 0.5)
         let mean = gaps.reduce(0, +) / Double(gaps.count)
-        let elapsed = max(0, now.timeIntervalSince(latest) / 86400)
-        let ratio = median > 0 ? elapsed / median : 0
-        let tier: ForecastTier = ratio > 1.15 ? .overdue : (ratio >= 0.70 ? .inWindow : .cooling)
-        let (peakStart, peakEnd) = nextPeakWindow(now: now)
-        return ResetForecast(
-            tier: tier,
-            medianDays: median,
-            recentMeanDays: mean,
-            elapsedDays: elapsed,
-            ratio: ratio,
-            nextPeakStart: peakStart,
-            nextPeakEnd: peakEnd
-        )
+        return ResetIntervalStats(medianDays: median, recentMeanDays: mean)
     }
 }
+
+private struct TrackerCache<Value: Codable>: Codable {
+    var value: Value
+    var etag: String?
+    var checkedAt: Date
+    var failed: Bool
+}
+
+struct HeartReading: Codable {
+    let cycle: String
+    let count: Int
+
+    static func read(_ data: Data) throws -> Self {
+        guard data.count < 262_144, let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let cycle = (json["cycle_id"] ?? json["cycle"]) as? String, !cycle.isEmpty, cycle.count < 128,
+              let count = json["count"] as? Int, (0...9_007_199_254_740_991).contains(count) else { throw ResetFetchError.invalidPayload }
+        return Self(cycle: cycle, count: count)
+    }
+}
+
+struct HeartPaceHistory: Codable {
+    struct Point: Codable { let at: Date; let count: Int }
+    struct Day: Codable { let at: Date; let band: Int }
+    var cycle = ""
+    var points: [Point] = []
+    var days: [Day] = []
+    var previousCycles: [String] = []
+
+    // Anchor at most one observation per 24h. A reset may label at most one observation.
+    mutating func record(_ reading: HeartReading, at time: Date, eligible: Bool) {
+        if let last = points.last, time <= last.at { return }
+        if reading.cycle != cycle {
+            guard !previousCycles.contains(reading.cycle) else { return }
+            if !cycle.isEmpty { previousCycles = Array((previousCycles + [cycle]).suffix(16)) }
+            cycle = reading.cycle
+            points = []
+        }
+        if let last = points.last, reading.count < last.count || time.timeIntervalSince(last.at) < 240 { return }
+        points.removeAll { time.timeIntervalSince($0.at) > 5_400 }
+        points.append(Point(at: time, count: reading.count))
+        days.removeAll { time.timeIntervalSince($0.at) > 90 * 86_400 }
+        if eligible, let rate = hourly, time.timeIntervalSince(days.last?.at ?? .distantPast) >= 86_400 {
+            days.append(Day(at: time, band: Self.band(rate)))
+        }
+    }
+
+    // Compare two real readings 45–75 minutes apart within the same counter cycle.
+    private var hourly: Double? {
+        guard let end = points.last else { return nil }
+        let candidates = points.filter { (2700...4500).contains(end.at.timeIntervalSince($0.at)) }
+        guard let start = candidates.min(by: { abs(end.at.timeIntervalSince($0.at) - 3600) < abs(end.at.timeIntervalSince($1.at) - 3600) }) else { return nil }
+        return Double(end.count - start.count) * 3600 / end.at.timeIntervalSince(start.at)
+    }
+
+    private static func band(_ rate: Double) -> Int { rate < 1 ? -1 : Int(floor(log2(rate))) }
+
+    func summary(at now: Date, resetDates: [Date], coverage: Bool, failed: Bool) -> (String, String?) {
+        guard let end = points.last, (0..<1800).contains(now.timeIntervalSince(end.at)) else { return ("爱心待更新", nil) }
+        let cache = failed || now.timeIntervalSince(end.at) > 900 ? "（缓存）" : ""
+        guard let rate = hourly else {
+            if let start = points.first, end.at.timeIntervalSince(start.at) >= 240, end.at.timeIntervalSince(start.at) < 2700 {
+                return ("♥ 近\(Int(end.at.timeIntervalSince(start.at) / 60))分 +\(end.count - start.count)" + cache, nil)
+            }
+            return ("爱心采样中" + cache, nil)
+        }
+        let pace = "♥ 约\(Int(rate.rounded()))/时" + cache
+        guard coverage, !failed, let first = resetDates.min() else { return (pace, nil) }
+        let settled = days.filter { $0.at >= first && now.timeIntervalSince($0.at) >= 86_400 }
+        func followed(_ day: Day) -> Bool { resetDates.contains { $0 > day.at && $0.timeIntervalSince(day.at) <= 86_400 } }
+        let same = settled.filter { $0.band == Self.band(rate) }
+        let positives = settled.filter(followed).count
+        guard same.count >= 10, positives >= 3, settled.count - positives >= 3 else { return (pace, nil) }
+        return (pace, "同频次日重置 \(same.filter(followed).count)/\(same.count)")
+    }
+}
+
+struct ResetWhenBulletin: Codable {
+    let events: [ResetEvent]
+    let plan: ScheduledReset?
+
+    var cancelledAt: Date? = nil
+
+    static func teamPost(_ raw: String?) -> URL? {
+        guard let url = ResetNavigation.originalPostURL(raw),
+              let author = url.pathComponents.dropFirst().first?.lowercased(),
+              ["_mohansolo", "_anshulr", "antigravity", "googleaidevs"].contains(author) else { return nil }
+        return url
+    }
+
+    static func read(_ data: Data, now: Date) throws -> Self {
+        guard !data.isEmpty, data.count <= 1_000_000,
+              let text = String(data: data, encoding: .utf8),
+              !text.localizedCaseInsensitiveContains("<!DOCTYPE") else { throw ResetFetchError.invalidPayload }
+        let xml = try XMLDocument(data: data, options: [.nodeLoadExternalEntitiesNever])
+        guard xml.rootElement()?.name == "rss" else { throw ResetFetchError.invalidPayload }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        var completed = [ResetEvent]()
+        var plans = [ScheduledReset]()
+        var seen = Set<String>()
+        var cancelledAt: Date?
+        for case let item as XMLElement in try xml.nodes(forXPath: "/rss/channel/item") {
+            func field(_ name: String) -> String {
+                item.elements(forName: name).first?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            }
+            guard let link = teamPost(field("link")),
+                  let author = link.pathComponents.dropFirst().first?.lowercased(),
+                  let date = formatter.date(from: field("pubDate")), date <= now,
+                  seen.insert(link.lastPathComponent).inserted else { continue }
+            let id = link.lastPathComponent
+            let category = field("category").lowercased()
+            let description = field("description")
+            let summary = (description.components(separatedBy: " | ").first ?? "").lowercased()
+            guard !["forecast", "prediction", "rumor", "watch"].contains(category) else { continue }
+            let source = ResetSource(type: "x_post", author: author, url: link.absoluteString)
+            if category == "full_reset" {
+                let scope = description.lowercased().components(separatedBy: "models: ").dropFirst().first?.components(separatedBy: "|").first ?? ""
+                let type = scope.contains("all") ? "ag_all" : scope.contains(",") ? "ag_multi" : "ag_gemini"
+                completed.append(ResetEvent(id: id, resetType: type, announcedAt: date, source: source))
+            }
+            let title = field("title").lowercased()
+            let copy = title + ". " + summary
+            if copy.range(of: #"(?:cancel(?:led|ed|ling)|call(?:ed)? off)\b[^.!?]{0,50}\breset\b|\breset\b[^.!?]{0,35}\b(?:cancelled|canceled|called off)\b|取消.{0,12}重置"#, options: .regularExpression) != nil {
+                cancelledAt = max(cancelledAt ?? date, date)
+                continue
+            }
+            guard let statement = commitment(in: copy) else { continue }
+            let deadline = ResetJSON.parseISO8601(field("scheduledFor")) ?? explicitTime(in: statement)
+            plans.append(ScheduledReset(id: id, status: "scheduled", resetType: "ag_gemini", announcedAt: date, scheduledFor: deadline, sourceURL: link.absoluteString))
+        }
+        completed.sort { $0.announcedAt > $1.announcedAt }
+        guard !completed.isEmpty || !plans.isEmpty || cancelledAt != nil else { throw ResetFetchError.invalidPayload }
+        let last = completed.first?.announcedAt ?? .distantPast
+        let plan = plans.filter { $0.announcedAt >= last && $0.announcedAt > (cancelledAt ?? .distantPast) }
+            .max { $0.announcedAt < $1.announcedAt }
+        return Self(events: completed, plan: plan, cancelledAt: cancelledAt)
+    }
+
+    private static func commitment(in text: String) -> String? {
+        let uncertain = #"\b(?:not|no|never|won['’]t|cannot|can['’]t|maybe|might|may|could|possibly|hope|rumou?r|if|prediction|unconfirmed|unlikely|denied|denies|whether|estimate[ds]?)\b|没有|不会|可能|猜测|尚未|如果|未确认"#
+        let unrelated = #"\breset\s+(?:(?:the|your|a|our|its)\s+)?(?:cache|password|device|token|settings|timer|connection)\b|\b(?:rolling window|resets? automatically|every (?:five|5) hours)\b"#
+        let future = #"\b(?:will|['’]ll|going to|plans? to)\s+(?:(?:also|again)\s+)?(?:reset\b|(?:issue|perform|do|trigger|roll out)\s+(?:a |another |the )?(?:quota )?reset\b)|\b(?:promis(?:e|ed)|announc(?:e|ed)|preview(?:ed)?|confirm(?:s|ed)?)\s+(?:a |an |the )?(?:upcoming|follow[- ]up|forthcoming|planned|future|another)\b[^.!?]{0,45}\breset\b|\b(?:quotas?|limits?)\s+will\s+(?:be\s+)?reset\b|\breset\s+(?:is scheduled for|will (?:occur|happen|take place))\b|(?:承诺|预告|确认将|宣布将).{0,26}重置"#
+        return text.lowercased().components(separatedBy: CharacterSet(charactersIn: ".!?\n。！？")).first { sentence in
+            sentence.range(of: uncertain, options: .regularExpression) == nil &&
+            sentence.range(of: unrelated, options: .regularExpression) == nil &&
+            sentence.range(of: future, options: .regularExpression) != nil
+        }
+    }
+
+    private static func explicitTime(in sentence: String) -> Date? {
+        let pattern = #"\b(\d{4}-\d{2}-\d{2})[t ](\d{2}:\d{2})(?::(\d{2}))?\s*(z|utc|gmt|[+-]\d{2}:\d{2})\b"#
+        guard let expression = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive),
+              let match = expression.firstMatch(in: sentence, range: NSRange(sentence.startIndex..., in: sentence)) else { return nil }
+        func part(_ index: Int) -> String { Range(match.range(at: index), in: sentence).map { String(sentence[$0]) } ?? "" }
+        let zone = part(4)
+        return ResetJSON.parseISO8601(part(1) + "T" + part(2) + ":" + (part(3).isEmpty ? "00" : part(3)) +
+                                    (["z", "utc", "gmt"].contains(zone.lowercased()) ? "Z" : zone))
+    }
+
+    static func nextReset(_ data: Data, now: Date) throws -> Self {
+        guard data.count <= 2_000_000,
+              let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              json["product"] as? String == "google_gemini", json["active_preview"] != nil,
+              let rows = json["data"] as? [[String: Any]], let latest = json["latest_reset"] as? [String: Any]
+        else { throw ResetFetchError.invalidPayload }
+        func entry(_ row: [String: Any]) -> (URL, Date)? {
+            guard let url = teamPost(row["sourceUrl"] as? String),
+                  let date = ResetJSON.parseISO8601(row["announcedAt"] as? String ?? ""), date <= now else { return nil }
+            return (url, date)
+        }
+        var seen = Set<String>()
+        let events: [ResetEvent] = ([latest] + rows).compactMap { row in
+            guard row["kind"] as? String == "reset", let (url, date) = entry(row),
+                  seen.insert(url.lastPathComponent).inserted else { return nil }
+            return ResetEvent(id: url.lastPathComponent, resetType: "ag_gemini", announcedAt: date,
+                              source: .init(type: "x_post", author: row["author"] as? String, url: url.absoluteString))
+        }.sorted { $0.announcedAt > $1.announcedAt }
+        guard let last = events.first else { throw ResetFetchError.invalidPayload }
+        var plan: ScheduledReset?
+        if let item = json["active_preview"] as? [String: Any],
+           item["kind"] as? String == "preview", let (url, date) = entry(item), date >= last.announcedAt,
+           let sentence = commitment(in: item["rawText"] as? String ?? "") {
+            plan = ScheduledReset(id: url.lastPathComponent, status: "scheduled", resetType: "ag_gemini", announcedAt: date,
+                                  scheduledFor: explicitTime(in: sentence), sourceURL: url.absoluteString)
+        }
+        return Self(events: events, plan: plan)
+    }
+
+    static func likelihood(_ data: Data) throws -> ForecastGrades {
+        guard data.count <= 3_000_000, let html = String(data: data, encoding: .utf8) else { throw ResetFetchError.invalidPayload }
+        // Read only only the three visible horizon rows in the likelihood panel.
+        let visible = html.replacingOccurrences(of: #"(?is)<!--.*?-->|<script\b[^>]*>.*?</script\s*>|<style\b[^>]*>.*?</style\s*>"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: "<[^>]+>|&nbsp;|&#160;", with: " ", options: .regularExpression)
+        guard let start = visible.range(of: "官方额外全员重置可能性") else { throw ResetFetchError.invalidPayload }
+        let section = String(visible[start.upperBound...].prefix(900))
+        func grade(_ horizon: String) throws -> String {
+            let levels = #"(极低|很低|较低|偏低|低|中等偏高|中等偏低|中等|一般|较高|偏高|很高|极高|高)(?=\s|$)"#
+            let regex = try NSRegularExpression(pattern: horizon + levels)
+            guard let match = regex.firstMatch(in: section, range: NSRange(section.startIndex..., in: section)),
+                  let found = Range(match.range(at: 1), in: section) else { throw ResetFetchError.invalidPayload }
+            return String(section[found])
+        }
+        let dayHorizon = #"\s*天内\s*(?:[（(][^（）()]{0,40}[）)])?\s*"#
+        return try ForecastGrades(day: grade(#"24\s*小时(?:内)?\s*[）)]?\s*"#),
+                                  three: grade("3" + dayHorizon), five: grade("5" + dayHorizon))
+    }
+}
+
 
 private struct CachedResponse: Codable { let data: Data; let etag: String?; let checkedAt: Date }
 private struct AntigravityCachedRecord: Codable {
@@ -518,7 +725,7 @@ actor AntigravityResetStore {
     private static let cacheKey = "antigravity-v1-events"
     private static let primaryRetryKey = "antigravity-retry-primary"
     private static let backupRetryKey = "antigravity-retry-backup"
-    private static let primaryURL = URL(string: "https://antigravity-reset.org/zh-CN")!
+    private static let primaryURL = antigravityHistoryURL
     private static let backupURL = URL(string: "https://resetgemini.com/data/resets.json")!
 
     init(session: URLSession? = nil, defaults: UserDefaults = .standard) {
@@ -532,12 +739,97 @@ actor AntigravityResetStore {
 
     func load(force: Bool = false, now: Date = Date()) async -> ResetSnapshot {
         if let inFlight { return await inFlight.value }
-        let task = Task { await self.fetchSnapshot(force: force, now: now) }
+        let task = Task { await self.monitoredSnapshot(force: force, now: now) }
         inFlight = task
         let result = await task.value
         inFlight = nil
         return result
     }
+
+    private func trackerValue<Value: Codable>(
+        _ key: String, url: URL, accept: String, lifetime: TimeInterval, force: Bool, now: Date,
+        parse: (Data) throws -> Value
+    ) async -> TrackerCache<Value>? {
+        let storageKey = "resetwhen-v1-" + key
+        var cache = defaults.data(forKey: storageKey).flatMap { try? JSONDecoder().decode(TrackerCache<Value>.self, from: $0) }
+        let retryKey = storageKey + "-retry"
+        if let retry = retryDate(forKey: retryKey), retry > now {
+            cache?.failed = true
+            return cache
+        }
+        if !force, let cache, !cache.failed, (0..<lifetime).contains(now.timeIntervalSince(cache.checkedAt)) { return cache }
+        do {
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+            request.setValue(accept, forHTTPHeaderField: "Accept")
+            if let tag = cache?.etag { request.setValue(tag, forHTTPHeaderField: "If-None-Match") }
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else { throw ResetFetchError.response }
+            if http.statusCode == 429 { saveRetryAfter(http: http, key: retryKey, now: now) }
+            let value: Value
+            switch http.statusCode {
+            case 200: value = try parse(data)
+            case 304:
+                guard let cache else { throw ResetFetchError.missingCache }
+                value = cache.value
+            default: throw ResetFetchError.http(http.statusCode)
+            }
+            let saved = TrackerCache(value: value, etag: http.value(forHTTPHeaderField: "ETag") ?? (http.statusCode == 304 ? cache?.etag : nil), checkedAt: now, failed: false)
+            defaults.set(try JSONEncoder().encode(saved), forKey: storageKey)
+            defaults.removeObject(forKey: retryKey)
+            return saved
+        } catch {
+            if retryDate(forKey: retryKey).map({ $0 > now }) != true { defaults.set(now.addingTimeInterval(60), forKey: retryKey) }
+            cache?.failed = true
+            return cache
+        }
+    }
+
+    private func monitoredSnapshot(force: Bool, now: Date) async -> ResetSnapshot {
+        async let hearts = trackerValue("hearts", url: URL(string: "https://resetgemini.com/api/nudge")!, accept: "application/json", lifetime: 300, force: force, now: now, parse: HeartReading.read)
+        async let rating = trackerValue("grades", url: antigravityWebsite, accept: "text/html", lifetime: 900, force: force, now: now, parse: ResetWhenBulletin.likelihood)
+        async let secondary = trackerValue("nextreset", url: nextResetFeedURL, accept: "application/json", lifetime: 300, force: force, now: now) { try ResetWhenBulletin.nextReset($0, now: now) }
+        let rss = await trackerValue("feed", url: antigravityFeedURL, accept: "application/rss+xml, application/xml, text/xml", lifetime: 300, force: force, now: now) { try ResetWhenBulletin.read($0, now: now) }
+        let sources = [rss, await secondary].compactMap { $0 }
+        let fresh = sources.filter { !$0.failed }
+        var seen = Set<String>()
+        let history = sources.flatMap { $0.value.events }.filter { seen.insert($0.id).inserted }
+        var snapshot: ResetSnapshot
+        if !history.isEmpty, let checked = (fresh.isEmpty ? sources : fresh).map(\.checkedAt).max() {
+            snapshot = buildSnapshot(events: history, checkedAt: checked, generatedAt: checked,
+                                     issue: fresh.isEmpty ? "预告来源暂未更新" : nil, now: now)
+        } else {
+            snapshot = await fetchSnapshot(force: force, now: now)
+        }
+        let last = snapshot.status?.latestReset?.announcedAt ?? .distantPast
+        let cancelled = sources.compactMap { $0.value.cancelledAt }.max() ?? .distantPast
+        if let plan = fresh.compactMap({ $0.value.plan }).filter({ $0.announcedAt >= last && $0.announcedAt > cancelled })
+            .sorted(by: { $0.announcedAt == $1.announcedAt ? $0.scheduledFor != nil && $1.scheduledFor == nil : $0.announcedAt > $1.announcedAt }).first {
+            let status = snapshot.status
+            snapshot.status = ResetStatus(latestReset: status?.latestReset, scheduledReset: plan, activeWatch: nil,
+                                         stats: status?.stats ?? ResetStats(total: 0, lastResetAt: nil, daysSinceLast: nil, avgIntervalDays: nil))
+            snapshot.checkedAt = fresh.map(\.checkedAt).max()
+            snapshot.generatedAt = snapshot.checkedAt
+            snapshot.issue = nil
+        }
+        snapshot.bulletinAvailable = !fresh.isEmpty
+        if let rating = await rating {
+            snapshot.grades = rating.value
+            snapshot.likelihoodAt = rating.checkedAt
+            snapshot.likelihoodCached = rating.failed
+        }
+        let heartKey = "antigravity-heart-pace-v1"
+        var log = defaults.data(forKey: heartKey).flatMap { try? JSONDecoder().decode(HeartPaceHistory.self, from: $0) } ?? HeartPaceHistory()
+        let reading = await hearts
+        let dates = history.map(\.announcedAt)
+        if let reading, !reading.failed, log.points.last?.at != reading.checkedAt {
+            let eligible = !fresh.isEmpty && snapshot.announcedPlan == nil && dates.max().map { now.timeIntervalSince($0) > 3600 } == true
+            log.record(reading.value, at: reading.checkedAt, eligible: eligible)
+            if let data = try? JSONEncoder().encode(log) { defaults.set(data, forKey: heartKey) }
+        }
+        (snapshot.heartPace, snapshot.heartEvidence) = log.summary(at: now, resetDates: dates, coverage: !fresh.isEmpty, failed: reading?.failed != false)
+        return snapshot
+    }
+
 
     private func readCache() -> AntigravityCachedRecord? {
         guard let bytes = defaults.data(forKey: Self.cacheKey) else { return nil }
@@ -572,12 +864,12 @@ actor AntigravityResetStore {
     }
 
     private func buildSnapshot(events: [ResetEvent], checkedAt: Date, generatedAt: Date, issue: String?, now: Date) -> ResetSnapshot {
-        let sorted = events.sorted { $0.announcedAt > $1.announcedAt }
-        let forecast = AntigravityForecastEngine.compute(events: sorted, now: now)
+        let sorted = events.filter { $0.announcedAt <= now }.sorted { $0.announcedAt > $1.announcedAt }
+        let intervals = ResetIntervalStats.compute(events: sorted)
         let allGaps = zip(sorted, sorted.dropFirst()).map {
             $0.0.announcedAt.timeIntervalSince($0.1.announcedAt) / 86400
         }.filter { $0 > 0 }
-        let avgDays = forecast?.recentMeanDays ?? (allGaps.isEmpty ? nil : allGaps.reduce(0, +) / Double(allGaps.count))
+        let avgDays = intervals?.recentMeanDays ?? (allGaps.isEmpty ? nil : allGaps.reduce(0, +) / Double(allGaps.count))
         let daysSinceLast = sorted.first.map { max(0, now.timeIntervalSince($0.announcedAt) / 86400) }
         let stats = ResetStats(
             total: sorted.count,
@@ -594,7 +886,7 @@ actor AntigravityResetStore {
             issue: issue,
             isSample: false,
             platform: .antigravity,
-            forecast: forecast
+            intervalStats: intervals
         )
     }
 
@@ -713,7 +1005,7 @@ actor AntigravityResetStore {
                 issue: "网络暂不可用",
                 isSample: false,
                 platform: .antigravity,
-                forecast: nil
+                intervalStats: nil
             )
         }
     }
@@ -759,58 +1051,16 @@ struct ResetMenuDisplay: Equatable {
     }
 
     static func noticeSegment(for platform: ResetPlatform, snapshot: ResetSnapshot, now: Date, includePrefix: Bool) -> ResetMenuSegment? {
-        guard !snapshot.isSample, !snapshot.isStale(at: now), let status = snapshot.status else { return nil }
+        guard let plan = snapshot.freshPlan(at: now) else { return nil }
         let tone: ResetMenuTone = platform == .codex ? .pink : .cyan
         let prefix = includePrefix ? "\(platform.menuPrefix) · " : ""
-
-        if let plan = status.scheduledReset, plan.status == "scheduled" {
-            if let deadline = plan.scheduledFor {
-                let delta = deadline.timeIntervalSince(now)
-                if delta.isFinite && delta > 0 && delta < 315_360_000 {
-                    return ResetMenuSegment(text: prefix + formatCountdown(Int(ceil(delta))), tone: tone)
-                }
-                if delta.isFinite && delta <= 0 {
-                    return ResetMenuSegment(text: prefix + "00:00:00 待确认", tone: tone)
-                }
-            } else {
-                if let watch = status.activeWatch, let exp = watch.expiresAt, exp > now {
-                    let delta = exp.timeIntervalSince(now)
-                    if delta.isFinite && delta < 315_360_000 {
-                        return ResetMenuSegment(text: prefix + "预告 " + formatCountdown(Int(ceil(delta))), tone: tone)
-                    }
-                }
-                return ResetMenuSegment(text: prefix + "预告待定", tone: tone)
-            }
+        guard let deadline = plan.scheduledFor else {
+            return ResetMenuSegment(text: prefix + "预告待定", tone: tone)
         }
-
-        if let watch = status.activeWatch, let exp = watch.expiresAt, exp > now {
-            let delta = exp.timeIntervalSince(now)
-            if delta.isFinite && delta > 0 && delta < 315_360_000 {
-                let label = watch.resetChancePercent.map { "预测\($0)% " } ?? "预测窗 "
-                return ResetMenuSegment(text: prefix + label + formatCountdown(Int(ceil(delta))), tone: tone)
-            }
-        }
-
-        if let fc = snapshot.forecast, fc.isActionable {
-            let target: Date
-            let label: String
-            if now < fc.nextPeakStart {
-                target = fc.nextPeakStart
-                label = fc.tier == .overdue ? "高概率 " : "预测窗 "
-            } else if now < fc.nextPeakEnd {
-                target = fc.nextPeakEnd
-                label = fc.tier == .overdue ? "高概率窗内 " : "窗口内 "
-            } else {
-                let (_, end) = AntigravityForecastEngine.nextPeakWindow(now: now.addingTimeInterval(1))
-                target = end
-                label = "预测窗 "
-            }
-            let delta = target.timeIntervalSince(now)
-            if delta.isFinite && delta > 0 && delta < 315_360_000 {
-                return ResetMenuSegment(text: prefix + label + formatCountdown(Int(ceil(delta))), tone: tone)
-            }
-        }
-        return nil
+        let seconds = deadline.timeIntervalSince(now)
+        guard seconds.isFinite, seconds < 315_360_000 else { return nil }
+        let text = seconds > 0 ? formatCountdown(Int(ceil(seconds))) : "00:00:00 待确认"
+        return ResetMenuSegment(text: prefix + text, tone: tone)
     }
 
     static func make(snapshot: ResetSnapshot, now: Date) -> ResetMenuDisplay {
@@ -867,21 +1117,18 @@ struct ResetMenuDisplay: Equatable {
 }
 
 struct ResetAlertBanner: Equatable {
-    enum Kind: Equatable { case explicitPlan, prediction }
     let platform: ResetPlatform
-    let kind: Kind
     let key: String
     let title: String
     let isCrossPlatform: Bool
 }
 
-// Only a fresh, explicitly dated schedule or active forecast is actionable.
-// Persist acknowledgements by identity/phase so updates rearm attention.
+// Keep the dated key format so existing acknowledgements survive an upgrade.
 enum ResetAttention {
     static func planKey(snapshot: ResetSnapshot, now: Date) -> String? {
-        guard !snapshot.isSample, !snapshot.isStale(at: now),
-              let plan = snapshot.status?.scheduledReset, plan.status == "scheduled",
-              let deadline = plan.scheduledFor, deadline.timeIntervalSince1970.isFinite else { return nil }
+        guard let plan = snapshot.freshPlan(at: now) else { return nil }
+        guard let deadline = plan.scheduledFor else { return plan.id + "|undated" }
+        guard deadline.timeIntervalSince1970.isFinite else { return nil }
         return plan.id + "|" + String(format: "%.3f", deadline.timeIntervalSince1970)
     }
     static func pendingKey(snapshot: ResetSnapshot, now: Date, acknowledged: [String]) -> String? {
@@ -892,34 +1139,10 @@ enum ResetAttention {
         Array((previous.filter { $0 != key } + [key]).suffix(32))
     }
 
-    static func platformAlert(for platform: ResetPlatform, snapshot: ResetSnapshot, now: Date) -> (kind: ResetAlertBanner.Kind, key: String, title: String)? {
-        guard !snapshot.isSample, !snapshot.isStale(at: now) else { return nil }
-        if let key = planKey(snapshot: snapshot, now: now) {
-            let scopedKey = platform == .codex ? key : "agPlan|" + key
-            return (.explicitPlan, scopedKey, "\(platform.shortTitle) 计划重置")
-        }
-        if platform == .codex,
-           let watch = snapshot.status?.activeWatch,
-           let expiresAt = watch.expiresAt,
-           expiresAt > now {
-            let key = "codexWatch|\(watch.level ?? "w")|\(Int(expiresAt.timeIntervalSince1970))"
-            let title: String
-            if let pct = watch.resetChancePercent {
-                title = "Codex 重置预测 · \(pct)%"
-            } else {
-                title = "Codex 重置预测观察"
-            }
-            return (.prediction, key, title)
-        }
-        if platform == .antigravity,
-           let fc = snapshot.forecast,
-           fc.isActionable,
-           let latestID = snapshot.status?.latestReset?.id {
-            let key = "agForecast|\(latestID)|\(fc.tier.rawValue)"
-            let title = fc.tier == .overdue ? "反重力高概率重置预测" : "反重力已入预测窗口"
-            return (.prediction, key, title)
-        }
-        return nil
+    static func platformAlert(for platform: ResetPlatform, snapshot: ResetSnapshot, now: Date) -> (key: String, title: String)? {
+        guard let key = planKey(snapshot: snapshot, now: now) else { return nil }
+        let scopedKey = platform == .codex ? key : "agPlan|" + key
+        return (scopedKey, "\(platform.shortTitle) 已公布重置计划")
     }
 
     static func resolveBanner(
@@ -932,13 +1155,13 @@ enum ResetAttention {
         let primarySnapshot = viewing == .codex ? codex : antigravity
         if let alert = platformAlert(for: viewing, snapshot: primarySnapshot, now: now),
            !acknowledged.contains(alert.key) {
-            return ResetAlertBanner(platform: viewing, kind: alert.kind, key: alert.key, title: alert.title, isCrossPlatform: false)
+            return ResetAlertBanner(platform: viewing, key: alert.key, title: alert.title, isCrossPlatform: false)
         }
         let other = viewing.other
         let otherSnapshot = other == .codex ? codex : antigravity
         if let alert = platformAlert(for: other, snapshot: otherSnapshot, now: now),
            !acknowledged.contains(alert.key) {
-            return ResetAlertBanner(platform: other, kind: alert.kind, key: alert.key, title: alert.title, isCrossPlatform: true)
+            return ResetAlertBanner(platform: other, key: alert.key, title: alert.title, isCrossPlatform: true)
         }
         return nil
     }

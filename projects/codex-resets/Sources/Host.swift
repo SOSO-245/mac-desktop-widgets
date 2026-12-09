@@ -146,7 +146,7 @@ struct ResetManagerView: View {
                     VStack(alignment: .leading, spacing: 7) {
                         Text(displayedPlatform.title)
                             .font(.system(size: 27, weight: .semibold, design: .rounded))
-                        Text(displayedPlatform == .codex ? "Codex 重置公告与计划倒计时，一眼掌握。" : "反重力全站重置公告与统计预测窗口，一眼掌握。")
+                        Text(displayedPlatform == .codex ? "Codex 重置公告与计划倒计时，一眼掌握。" : "查看团队预告、24 小时 / 3 天 / 5 天重置等级和催重置爱心速度。")
                             .font(.system(size: 13))
                             .foregroundStyle(.secondary)
                     }
@@ -164,7 +164,7 @@ struct ResetManagerView: View {
                     Button {
                         NSWorkspace.shared.open(displayedPlatform.website)
                     } label: {
-                        Label("打开数据网站", systemImage: "arrow.up.right")
+                        Label("打开追踪网站", systemImage: "arrow.up.right")
                     }
                     Button {
                         Task { await store.refresh(force: true) }
@@ -177,7 +177,7 @@ struct ResetManagerView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "info.circle")
                         .foregroundStyle(displayedPlatform.accentColor)
-                    Text("追踪第三方公开汇总的全站重置公告与预测模型，不显示个人账户剩余额度；任意平台出现未确认预测或计划时，各界面均会显示对应颜色电纹提醒。")
+                    Text("明确预告可查看团队原帖。反重力的三档等级来自 ResetWhen，爱心速度取自 ResetGemini 的催重置计数。")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
@@ -190,7 +190,7 @@ struct ResetManagerView: View {
                         .font(.system(size: 16, weight: .semibold))
                     Spacer()
                     if showingSamples {
-                        Toggle("模拟跨界面预测提醒", isOn: $simulateCrossAlert)
+                        Toggle("模拟跨平台计划提醒", isOn: $simulateCrossAlert)
                             .toggleStyle(.switch)
                             .controlSize(.small)
                     }
@@ -211,7 +211,7 @@ struct ResetManagerView: View {
                 }
 
                 if showingSamples {
-                    Text("示例模式仅用于本地预览：Codex 使用霓虹粉红爱心与电纹，反重力使用电光青蓝爱心与电纹；开启“模拟跨界面预测提醒”可演示跨平台异色电纹提醒，不会发送真实点赞。")
+                    Text("示例模式仅用于本地预览：Codex 使用霓虹粉红爱心与电纹，反重力使用电光青蓝爱心与电纹；开启“模拟跨平台计划提醒”可预览另一平台的计划提醒，不会发送真实点赞。")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
@@ -219,7 +219,7 @@ struct ResetManagerView: View {
                     Label("添加到桌面", systemImage: "plus.rectangle.on.rectangle")
                         .font(.system(size: 13, weight: .semibold))
                     Text("在桌面点右键 → 编辑小组件 → 搜索“Codex 重置”，选择需要的尺寸；桌面卡片与小组件均支持一键切换 Codex / 反重力。")
-                    Text("点击组件可打开对应数据网站；右上角按钮可请求刷新。后台更新时间由 macOS 调度。")
+                    Text("点击组件可打开对应追踪网站；右上角按钮可请求刷新。后台更新时间由 macOS 调度。")
                 }
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
@@ -281,17 +281,16 @@ struct ResetPreviewCard: View {
             let other = platform.other
             return ResetAlertBanner(
                 platform: other,
-                kind: .prediction,
                 key: "demo-cross-\(other.rawValue)",
-                title: other == .antigravity ? "反重力已入预测窗口" : "Codex 重置预测 · 75%",
+                title: "\(other.shortTitle) 重置计划示例",
                 isCrossPlatform: true
             )
         }
+        guard snapshot.announcedPlan != nil else { return nil }
         return ResetAlertBanner(
             platform: platform,
-            kind: platform == .codex ? .explicitPlan : .prediction,
             key: "demo-\(platform.rawValue)",
-            title: platform == .codex ? "重置倒计时" : "超期 · 高概率预测",
+            title: "重置计划示例",
             isCrossPlatform: false
         )
     }
@@ -436,7 +435,7 @@ final class ResetAppDelegate: NSObject, NSApplicationDelegate {
         navigationLog.notice("Widget website route; management visible: \(self.managerWindow?.isVisible ?? false)")
         guard NSWorkspace.shared.open(destination) else {
             let alert = NSAlert()
-            alert.messageText = "无法打开数据网站"
+            alert.messageText = "无法打开追踪网站"
             alert.informativeText = "请检查默认浏览器设置，或在浏览器访问 \(destination.host ?? "codex-resets.com")。"
             alert.runModal()
             return
@@ -484,7 +483,7 @@ final class ResetAppDelegate: NSObject, NSApplicationDelegate {
 
         for (title, action) in [
             ("管理与预览…", #selector(showManager)),
-            ("打开当前数据网站", #selector(openWebsite)),
+            ("打开当前追踪网站", #selector(openWebsite)),
             ("刷新全部平台数据", #selector(refreshStatus))
         ] {
             let entry = NSMenuItem(title: title, action: action, keyEquivalent: "")
@@ -595,12 +594,16 @@ final class ResetAppDelegate: NSObject, NSApplicationDelegate {
         button.attributedTitle = attributed
 
         let activeSnapshot = store.currentSnapshot
-        var tooltip = "\(platform.title) · \(display.text)\n来源：\(platform.website.host ?? "codex-resets.com")"
-        if let deadline = activeSnapshot.status?.scheduledReset?.scheduledFor {
+        var tooltip = "\(platform.title) · \(display.text)\n网站：\(platform.website.host ?? "codex-resets.com")"
+        if let deadline = activeSnapshot.announcedPlan?.scheduledFor {
             tooltip += "\n计划时间：" + deadline.formatted(date: .complete, time: .standard)
         }
-        if let fc = activeSnapshot.forecast {
-            tooltip += String(format: "\n统计中位间隔：%.1f 天（高发 %@–%@）", fc.medianDays, fc.nextPeakStart.formatted(date: .omitted, time: .shortened), fc.nextPeakEnd.formatted(date: .omitted, time: .shortened))
+        if platform == .antigravity && activeSnapshot.announcedPlan == nil {
+            tooltip += "\n" + activeSnapshot.likelihoodText(at: now) + " · " + activeSnapshot.heartPace
+            tooltip += "\n" + (activeSnapshot.heartEvidence ?? "同频次日重置：积累可对照的 24 小时观测中")
+        }
+        if let intervals = activeSnapshot.intervalStats {
+            tooltip += String(format: "\n历史中位间隔 %.1f 天", intervals.medianDays)
         }
         if let banner = store.activeBanner(at: now), banner.isCrossPlatform {
             tooltip += "\n跨平台提醒：\(banner.title)"
@@ -681,8 +684,8 @@ final class ResetAppDelegate: NSObject, NSApplicationDelegate {
                         fallback: NSImage(systemSymbolName: self.store.selectedPlatform.symbolName, accessibilityDescription: nil),
                         extraColors: [
                             ("elapsed", "无计划：经过时间", MenuCustomization.color("#66FFAD")),
-                            ("planned", "Codex 计划 / 预测", MenuCustomization.color("#FF59A3")),
-                            ("antigravity", "反重力 计划 / 预测", MenuCustomization.color("#2ECCFF")),
+                            ("planned", "Codex 重置计划", MenuCustomization.color("#FF59A3")),
+                            ("antigravity", "反重力重置计划", MenuCustomization.color("#2ECCFF")),
                             ("neutral", "未知 / 缓存状态", .white)
                         ]
                     ) { [weak self] in self?.updateStatusItem() }
@@ -738,7 +741,7 @@ private struct GeneralSettingsPane: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             Text("Codex / 反重力重置监测").font(.headline)
-            Text("支持 Codex（霓虹粉红）与反重力（电光青蓝）双源切换；无论停留在哪个界面，任意平台触发计划或重置预测时都会以对应颜色电纹提醒。").foregroundStyle(.secondary)
+            Text("可切换 Codex 和反重力。数据源公布重置计划后，卡片会显示对应平台的提醒。").foregroundStyle(.secondary)
             Picker("当前监测平台", selection: Binding(get: { store.selectedPlatform }, set: { store.selectPlatform($0) })) {
                 Text("Codex 重置").tag(ResetPlatform.codex)
                 Text("反重力重置").tag(ResetPlatform.antigravity)

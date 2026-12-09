@@ -481,7 +481,7 @@ private enum ModelTests {
             try check(ResetMenuDisplay.make(snapshot:snapshot,now:last.addingTimeInterval(3600)).text == "已重置 0 天 1 小时", "Exact hour boundary is incorrect")
             snapshot.status = ResetStatus(latestReset:nil,scheduledReset:nil,activeWatch:ActiveWatch(expiresAt:now.addingTimeInterval(60)),stats:stats)
             let watchNotice = ResetMenuDisplay.make(snapshot:snapshot,now:now)
-            try check(watchNotice.tone == .pink && watchNotice.text == "预测窗 00:01:00", "Active watch must color and count down to expiry")
+            try check(watchNotice == display, "An observation alone must keep the elapsed display")
             snapshot.issue = "offline"
             try check(ResetMenuDisplay.make(snapshot:snapshot,now:now).tone == .green && ResetMenuDisplay.make(snapshot:snapshot,now:now).text == "缓存 · 已重置 2 天 0 小时", "Offline watch must fall back to elapsed cache")
             snapshot.issue = nil
@@ -505,7 +505,7 @@ private enum ModelTests {
             try check(ResetAttention.acknowledging(first,in:acknowledged)==acknowledged,"Duplicate acknowledgement grew history")
             try check(ResetAttention.acknowledging("last",in:(0..<40).map(String.init)).count==32,"Acknowledgement cache unbounded")
         }
-        try await run("No flashing for sample, stale, undated, watch-only or cancelled plans") {
+        try await run("Only fresh published plans, including undated plans, can request attention") {
             let now=Date();var snapshot=ResetSnapshot.sample
             try check(ResetAttention.planKey(snapshot:snapshot,now:now)==nil,"Sample generated live reminder")
             snapshot.isSample=false;snapshot.issue="offline"
@@ -516,7 +516,7 @@ private enum ModelTests {
             let stats=snapshot.status!.stats
             for state in ["scheduled","cancelled"] {
                 snapshot.status=ResetStatus(latestReset:nil,scheduledReset:ScheduledReset(id:"test",status:state,resetType:"regular",announcedAt:now,scheduledFor:state=="scheduled" ? nil:now.addingTimeInterval(60)),activeWatch:nil,stats:stats)
-                try check(ResetAttention.planKey(snapshot:snapshot,now:now)==nil,"Undated or cancelled plan generated reminder")
+                try check(ResetAttention.planKey(snapshot:snapshot,now:now) == (state == "scheduled" ? "test|undated" : nil), "Incorrect attention for plan status " + state)
             }
             snapshot.status=ResetStatus(latestReset:nil,scheduledReset:nil,activeWatch:ActiveWatch(expiresAt:now.addingTimeInterval(60)),stats:stats)
             try check(ResetAttention.planKey(snapshot:snapshot,now:now)==nil,"Watch generated reminder")
@@ -550,106 +550,133 @@ private enum ModelTests {
             let offline = await h.antigravityStore.load(force: true, now: now)
             try check(offline.status?.stats.total == 4 && offline.issue != nil, "Offline Antigravity fallback lost valid cache")
         }
-        try await run("Antigravity forecast engine tiers, cross-platform alerts and routing") {
+        try await run("Antigravity history never turns into a plan, including 3.6 days after a four-day interval") {
             let h = Harness()
-            let html = try fixture("antigravity-primary.html")
-            StubURLProtocol.state.configure([
-                "/zh-CN": [.init(data: html), .init(data: html), .init(data: html)]
-            ])
-            // Latest is 2026-12-05T22:05:13Z, gaps ~ [4.66, 4.96, 2.46, 2.46, 3.40] -> median 3.40d
-            let coolingNow = date("2026-12-07T10:00:00Z") // ~1.5d elapsed -> ratio ~0.44
-            let cooling = await h.antigravityStore.load(force: true, now: coolingNow)
-            try check(cooling.forecast?.tier == .cooling && cooling.phase(at: coolingNow) == .noSchedule, "Cooling phase triggered forecast alert")
-            try check(ResetAttention.platformAlert(for: .antigravity, snapshot: cooling, now: coolingNow) == nil, "Cooling tier generated alert banner")
-
-            let windowNow = date("2026-12-08T18:00:00Z") // ~2.83d elapsed -> ratio ~0.83
-            let inWindow = await h.antigravityStore.load(force: true, now: windowNow)
-            try check(inWindow.forecast?.tier == .inWindow && inWindow.phase(at: windowNow) == .watching, "In-window phase did not activate")
-
-            let overdueNow = date("2026-12-10T12:00:00Z") // ~4.58d elapsed -> ratio ~1.35
-            let overdue = await h.antigravityStore.load(force: true, now: overdueNow)
-            try check(overdue.forecast?.tier == .overdue && overdue.phase(at: overdueNow) == .watching, "Overdue phase did not activate")
-
-            // Cross-platform alert resolution: viewing Codex while Antigravity enters forecast window
-            var codexCalm = try decodeSnapshot(fixture("status-live.json"))
-            let data = codexCalm.status!
-            codexCalm.status = ResetStatus(latestReset: data.latestReset, scheduledReset: nil, activeWatch: nil, stats: data.stats)
-            codexCalm.checkedAt = windowNow; codexCalm.generatedAt = windowNow
-
-            let crossBanner = ResetAttention.resolveBanner(viewing: .codex, codex: codexCalm, antigravity: inWindow, now: windowNow, acknowledged: [])
-            try check(crossBanner?.platform == .antigravity && crossBanner?.isCrossPlatform == true && crossBanner?.kind == .prediction, "Viewing Codex missed Antigravity cross-platform forecast")
-
-            // Acknowledge inWindow -> banner clears, then upgrades to overdue -> rearms automatically
-            let acked = ResetAttention.acknowledging(crossBanner!.key, in: [])
-            try check(ResetAttention.resolveBanner(viewing: .codex, codex: codexCalm, antigravity: inWindow, now: windowNow, acknowledged: acked) == nil, "Acknowledged forecast stayed active")
-            let rearmed = ResetAttention.resolveBanner(viewing: .codex, codex: codexCalm, antigravity: overdue, now: overdueNow, acknowledged: acked)
-            try check(rearmed?.platform == .antigravity && rearmed?.isCrossPlatform == true, "Upgrading from inWindow to overdue did not rearm alert")
-
-            // Viewing Antigravity while Codex has active_watch -> Codex cross-platform pink alert
-            codexCalm.status = ResetStatus(latestReset: data.latestReset, scheduledReset: nil, activeWatch: ActiveWatch(level: "strong", resetChancePercent: 80, expiresAt: coolingNow.addingTimeInterval(3600)), stats: data.stats)
-            codexCalm.checkedAt = coolingNow; codexCalm.generatedAt = coolingNow
-            let codexCross = ResetAttention.resolveBanner(viewing: .antigravity, codex: codexCalm, antigravity: cooling, now: coolingNow, acknowledged: [])
-            try check(codexCross?.platform == .codex && codexCross?.isCrossPlatform == true && codexCross?.title.contains("80%") == true, "Viewing Antigravity missed Codex active watch")
-
-            // Routing check for Antigravity
+            let last = date("2026-12-05T22:05:13Z")
+            let formatter = ISO8601DateFormatter()
+            let events = (0..<5).map { i in
+                ["id": "reset-\(i)", "iso_utc": formatter.string(from: last.addingTimeInterval(-Double(i) * 4 * 86400))]
+            }
+            let json = String(decoding: try JSONSerialization.data(withJSONObject: events), as: UTF8.self)
+            let html = Data("<script id=\"agr-resets-json\">\(json)</script>".utf8)
+            let days = [0.5, 2.8, 3.6, 4.6, 8.0]
+            StubURLProtocol.state.configure(["/zh-CN": days.map { _ in .init(data: html) }])
+            let codex = ResetSnapshot.empty(for: .codex)
+            for elapsedDays in days {
+                let now = last.addingTimeInterval(elapsedDays * 86400)
+                let ag = await h.antigravityStore.load(force: true, now: now)
+                try check(ag.intervalStats?.medianDays == 4 && ag.status?.latestReset?.announcedAt == last, "History statistics changed")
+                try check(ag.phase(at: now) == .noSchedule && !ag.isStale(at: now), "Fresh history promoted to an announcement")
+                for viewing in ResetPlatform.allCases {
+                    try check(ResetAttention.resolveBanner(viewing: viewing, codex: codex, antigravity: ag, now: now, acknowledged: []) == nil, "Historical interval caused a banner")
+                    let menu = ResetMenuDisplay.makeCrossPlatformAware(viewing: viewing, codex: codex, antigravity: ag, now: now, acknowledged: [])
+                    try check(menu.tone != .cyan && menu.tone != .pink, "Historical interval highlighted the menu")
+                }
+            }
+            try check(antigravityWebsite == URL(string: "https://resetwhen.com/zh") && ResetNavigation.websiteDestination(for: antigravityWebsite) == antigravityWebsite, "ResetWhen destination was lost")
+            // Cached Antigravity links also open the new tracker.
             try check(ResetNavigation.websiteDestination(for: URL(string: "codexresets://website?platform=antigravity")!) == antigravityWebsite, "Antigravity route failed")
             try check(ResetNavigation.websiteDestination(for: URL(string: "https://antigravity-reset.org/zh-CN")!) == antigravityWebsite, "Antigravity HTTPS route failed")
             try check(ResetNavigation.websiteDestination(for: URL(string: "codexresets://website?platform=evil")!) == nil, "Invalid platform query was accepted")
         }
-        try await run("Status bar colors and counts down for every reset notice across platforms") {
-            let h = Harness()
-            let html = try fixture("antigravity-primary.html")
-            StubURLProtocol.state.configure(["/zh-CN": [.init(data: html), .init(data: html), .init(data: html)]])
-            let coolingNow = date("2026-12-07T10:00:00Z")
-            let windowNow = date("2026-12-08T18:00:00Z")
-            let overdueNow = date("2026-12-10T12:00:00Z")
-            let coolingAg = await h.antigravityStore.load(force: true, now: coolingNow)
-            let windowAg = await h.antigravityStore.load(force: true, now: windowNow)
-            let overdueAg = await h.antigravityStore.load(force: true, now: overdueNow)
-
-            var codexCalm = try decodeSnapshot(fixture("status-live.json"))
-            let baseStatus = codexCalm.status!
-            codexCalm.status = ResetStatus(latestReset: baseStatus.latestReset, scheduledReset: nil, activeWatch: nil, stats: baseStatus.stats)
-            codexCalm.checkedAt = coolingNow; codexCalm.generatedAt = coolingNow
-
-            // 1. No active notice on either platform -> green elapsed text
-            let calmMenu = ResetMenuDisplay.makeCrossPlatformAware(viewing: .codex, codex: codexCalm, antigravity: coolingAg, now: coolingNow, acknowledged: [])
-            try check(calmMenu.tone == .green && calmMenu.text.hasPrefix("Codex · 已重置"), "Calm status bar should remain green")
-
-            // 2. Codex explicit scheduled plan viewed from Antigravity -> pink countdown
-            let deadline = coolingNow.addingTimeInterval(61)
-            codexCalm.status = ResetStatus(latestReset: baseStatus.latestReset, scheduledReset: ScheduledReset(id: "p1", status: "scheduled", resetType: "regular", announcedAt: coolingNow, scheduledFor: deadline), activeWatch: nil, stats: baseStatus.stats)
-            let crossPlan1 = ResetMenuDisplay.makeCrossPlatformAware(viewing: .antigravity, codex: codexCalm, antigravity: coolingAg, now: coolingNow, acknowledged: [])
-            let crossPlan2 = ResetMenuDisplay.makeCrossPlatformAware(viewing: .antigravity, codex: codexCalm, antigravity: coolingAg, now: coolingNow.addingTimeInterval(1), acknowledged: [])
-            try check(crossPlan1.tone == .pink && crossPlan1.text == "Codex · 00:01:01" && crossPlan2.text == "Codex · 00:01:00", "Cross-platform Codex plan did not count down in pink")
-
-            // 3. Codex active_watch with chance% viewed from Antigravity -> pink countdown
-            codexCalm.status = ResetStatus(latestReset: baseStatus.latestReset, scheduledReset: nil, activeWatch: ActiveWatch(level: "strong", resetChancePercent: 80, expiresAt: coolingNow.addingTimeInterval(90)), stats: baseStatus.stats)
-            let watchCross = ResetMenuDisplay.makeCrossPlatformAware(viewing: .antigravity, codex: codexCalm, antigravity: coolingAg, now: coolingNow, acknowledged: [])
-            try check(watchCross.tone == .pink && watchCross.text == "Codex · 预测80% 00:01:30", "Codex active watch did not count down in pink")
-
-            // 4. Antigravity inWindow & overdue forecast viewed from Codex -> cyan countdown (both before peak start & inside peak window)
-            codexCalm.status = ResetStatus(latestReset: baseStatus.latestReset, scheduledReset: nil, activeWatch: nil, stats: baseStatus.stats)
-            codexCalm.checkedAt = windowNow; codexCalm.generatedAt = windowNow
-            let agWinMenu = ResetMenuDisplay.makeCrossPlatformAware(viewing: .codex, codex: codexCalm, antigravity: windowAg, now: windowNow, acknowledged: [])
-            try check(agWinMenu.tone == .cyan && agWinMenu.text.hasPrefix("反重力 · 窗口内 "), "Antigravity in-window notice did not count down in cyan")
-
-            codexCalm.checkedAt = overdueNow; codexCalm.generatedAt = overdueNow
-            let agOverMenu1 = ResetMenuDisplay.makeCrossPlatformAware(viewing: .codex, codex: codexCalm, antigravity: overdueAg, now: overdueNow, acknowledged: [])
-            let agOverMenu2 = ResetMenuDisplay.makeCrossPlatformAware(viewing: .codex, codex: codexCalm, antigravity: overdueAg, now: overdueNow.addingTimeInterval(1), acknowledged: [])
-            try check(agOverMenu1.tone == .cyan && agOverMenu1.text.hasPrefix("反重力 · 高概率 ") && agOverMenu1.text != agOverMenu2.text, "Antigravity overdue notice did not tick down by seconds in cyan")
-
-            // 5. Acknowledging card electric border must NOT silence status bar countdown
-            let banner = ResetAttention.resolveBanner(viewing: .codex, codex: codexCalm, antigravity: overdueAg, now: overdueNow, acknowledged: [])!
-            let acked = ResetAttention.acknowledging(banner.key, in: [])
-            try check(ResetAttention.resolveBanner(viewing: .codex, codex: codexCalm, antigravity: overdueAg, now: overdueNow, acknowledged: acked) == nil, "Card banner should clear after acknowledge")
-            let afterAckMenu = ResetMenuDisplay.makeCrossPlatformAware(viewing: .codex, codex: codexCalm, antigravity: overdueAg, now: overdueNow, acknowledged: acked)
-            try check(afterAckMenu.tone == .cyan && afterAckMenu.text == agOverMenu1.text, "Acknowledging card cleared status bar colored countdown")
-
-            // 6. Both platforms have active notices simultaneously -> dual colored segments
-            codexCalm.status = ResetStatus(latestReset: baseStatus.latestReset, scheduledReset: nil, activeWatch: ActiveWatch(level: "strong", resetChancePercent: 75, expiresAt: overdueNow.addingTimeInterval(120)), stats: baseStatus.stats)
-            let dualMenu = ResetMenuDisplay.makeCrossPlatformAware(viewing: .codex, codex: codexCalm, antigravity: overdueAg, now: overdueNow, acknowledged: [])
-            try check(dualMenu.segments.count == 3 && dualMenu.segments[0].tone == .pink && dualMenu.segments[2].tone == .cyan, "Dual-platform notices did not produce both pink and cyan segments")
+        try await run("Published plans alone drive banners and menu notices across platforms") {
+            let now = date("2026-12-09T13:00:00Z")
+            let later = now.addingTimeInterval(90)
+            let stats = ResetStats(total: 1, lastResetAt: now.addingTimeInterval(-86400), daysSinceLast: 1, avgIntervalDays: nil)
+            let watch = ActiveWatch(resetChancePercent: 80, expiresAt: later)
+            func snapshot(_ platform: ResetPlatform, _ plan: ScheduledReset? = nil) -> ResetSnapshot {
+                ResetSnapshot(status: ResetStatus(latestReset: nil, scheduledReset: plan, activeWatch: watch, stats: stats),
+                              history: [], checkedAt: now, generatedAt: now, issue: nil, platform: platform)
+            }
+            let quiet = snapshot(.antigravity)
+            let observed = snapshot(.codex)
+            try check(ResetAttention.platformAlert(for: .codex, snapshot: observed, now: now) == nil, "Site watch raised a banner")
+            try check(ResetMenuDisplay.noticeSegment(for: .codex, snapshot: observed, now: now, includePrefix: true) == nil, "Site watch started a countdown")
+            for (deadline, label) in [(Optional(later), "00:01:30"), (nil, "预告待定"), (now, "00:00:00 待确认")] {
+                let plan = ScheduledReset(id: "announced", status: "scheduled", resetType: "regular", announcedAt: now, scheduledFor: deadline)
+                var codex = snapshot(.codex, plan)
+                let own = ResetAttention.resolveBanner(viewing: .codex, codex: codex, antigravity: quiet, now: now, acknowledged: [])
+                let cross = ResetAttention.resolveBanner(viewing: .antigravity, codex: codex, antigravity: quiet, now: now, acknowledged: [])
+                try check(own?.isCrossPlatform == false && cross?.isCrossPlatform == true && cross?.platform == .codex, "Missing published plan")
+                guard let key = own?.key else { throw TestFailure(description: "Published plan has no identity") }
+                let acked = ResetAttention.acknowledging(key, in: [])
+                try check(ResetAttention.resolveBanner(viewing: .codex, codex: codex, antigravity: quiet, now: now, acknowledged: acked) == nil, "Acknowledged plan still flashes")
+                let menu = ResetMenuDisplay.makeCrossPlatformAware(viewing: .antigravity, codex: codex, antigravity: quiet, now: now, acknowledged: acked)
+                try check(menu.tone == .pink && menu.text == "Codex · " + label, "Menu picked a watch expiry or lost a published plan")
+                let ag = snapshot(.antigravity, plan)
+                let dual = ResetMenuDisplay.makeCrossPlatformAware(viewing: .codex, codex: codex, antigravity: ag, now: now, acknowledged: [])
+                try check(dual.segments.map(\.tone) == [.pink, .neutral, .cyan], "Two published plans lost their platform colors")
+                codex.issue = "offline"
+                try check(ResetAttention.platformAlert(for: .codex, snapshot: codex, now: now) == nil, "Cached plan alerted")
+                try check(ResetMenuDisplay.noticeSegment(for: .codex, snapshot: codex, now: now, includePrefix: true) == nil, "Cached plan took over menu")
+            }
+        }
+        try await run("RSS announcements, original post, cancellations and next reset close the loop") {
+            let now = date("2026-11-22T00:00:00Z")
+            let xml = String(decoding: try fixture("resetwhen-preview.xml"), as: UTF8.self)
+            func read(_ text: String) throws -> ResetWhenBulletin { try ResetWhenBulletin.read(Data(text.utf8), now: now) }
+            let pending = try read(xml)
+            try check(pending.plan?.sourceURL?.hasSuffix("2123848516581892181") == true && pending.plan?.scheduledFor == nil, "Publication time became a deadline")
+            let phrase = "The team announced a follow-up reset once rollout completed"
+            for other in ["We may reset quotas", "We will reset the cache", "We won't reset quotas", "We saw a high probability window"] {
+                try check(try read(xml.replacingOccurrences(of: phrase, with: other)).plan == nil, "False announcement: " + other)
+            }
+            try check(try read(xml.replacingOccurrences(of: "_mohansolo/status/212384", with: "outsider/status/212384")).plan == nil, "Unverified post accepted")
+            let fixed = try read(xml.replacingOccurrences(of: phrase, with: "We will reset Gemini quotas on 2026-11-23 12:30 UTC"))
+            try check(fixed.plan?.scheduledFor == date("2026-11-23T12:30:00Z"), "Explicit UTC time missing")
+            for (category, copy) in [("limit_change", "The reset was cancelled"), ("full_reset", "Gemini quotas reset for everyone")] {
+                let final = "<item><title>\(copy)</title><link>https://x.com/_mohansolo/status/2124070033534161407</link><pubDate>Sat, 21 Nov 2026 09:18:00 GMT</pubDate><category>\(category)</category></item>"
+                try check(try read(xml.replacingOccurrences(of: "</channel>", with: final + "</channel>")).plan == nil, "Closed plan was replayed")
+            }
+        }
+        try await run("Public feed and 24-hour grade are independently cached and validated") {
+            let h = Harness(), now = date("2026-11-21T00:00:00Z")
+            let rss = try fixture("resetwhen-preview.xml")
+            let html = Data("<h3>官方额外全员重置可能性</h3><div><span>明天前（24小时内）</span><span>中等</span></div><div><span>3 天内（12月12日前）</span><span>较高</span></div><div><span>5 天内（12月14日前）</span><span>很高</span></div>".utf8)
+            let counter = Data(#"{"cycle":"a","count":11000}"#.utf8)
+            StubURLProtocol.state.configure(["/rss.xml":[.init(headers:["ETag":"rss-1"], data:rss)], "/zh":[.init(data:html)], "/api/nudge":[.init(data:counter)]])
+            let first = await h.antigravityStore.load(force:true, now:now)
+            try check(first.freshPlan(at:now) != nil && first.likelihoodText(at: now.addingTimeInterval(-15)) == "24h 中等 · 3天 较高 · 5天 很高" && first.heartPace == "爱心采样中", "Independent sources not joined")
+            StubURLProtocol.state.configure(["/rss.xml":[.init(code:304)], "/zh":[.init(data:Data("<html/>".utf8))], "/api/nudge":[.init(data:Data(#"{"cycle":"a","count":11007}"#.utf8))]])
+            let time = now.addingTimeInterval(3600)
+            let next = await h.antigravityStore.load(force:true, now:time)
+            try check(next.freshPlan(at:time) != nil && next.likelihoodText(at:time).contains("缓存") && next.heartPace.contains("7/时"), "Conditional refresh or hourly difference failed")
+            StubURLProtocol.state.configure([:])
+            let offline = await h.antigravityStore.load(force:true, now:time.addingTimeInterval(301))
+            try check(offline.freshPlan(at:time.addingTimeInterval(301)) == nil && !offline.bulletinAvailable, "Failed feed generated a new alert")
+            try check(!offline.likelihoodText(at:time.addingTimeInterval(86400)).contains("中等"), "Expired grade displayed as current")
+        }
+        try await run("NextReset confirms explicit original wording and ignores archive-only previews") {
+            let now = date("2026-11-22T00:00:00Z")
+            let old = ["kind":"reset","sourceUrl":"https://x.com/_mohansolo/status/1","announcedAt":"2026-11-17T00:00:00Z"]
+            let item = ["kind":"preview","sourceUrl":"https://x.com/_mohansolo/status/2","announcedAt":"2026-11-20T18:38:40Z","rawText":"Will issue a reset after rollout!"]
+            func source(_ active: Any) throws -> ResetWhenBulletin {
+                let json: [String:Any] = ["product":"google_gemini","latest_reset":old,"data":[old,item],"active_preview":active]
+                return try ResetWhenBulletin.nextReset(JSONSerialization.data(withJSONObject:json), now:now)
+            }
+            try check(try source(item).plan?.id == "2", "Active team preview missing")
+            try check(try source(NSNull()).plan == nil, "Historical preview recycled")
+            let speculation = item.merging(["rawText":"We may issue a reset"]) { _, new in new }
+            try check(try source(speculation).plan == nil, "Speculation promoted")
+        }
+        try await run("Hearts measure same-cycle velocity and only settled independent 24h outcomes") {
+            var log = HeartPaceHistory()
+            let start = date("2026-10-01T07:00:00Z")
+            var resets = [start.addingTimeInterval(-86400)]
+            for day in 0..<13 {
+                let t = start.addingTimeInterval(Double(day)*86400)
+                log.record(.init(cycle:"r",count:day*30), at:t, eligible:true)
+                log.record(.init(cycle:"r",count:day*30+20), at:t.addingTimeInterval(3600), eligible:true)
+                if day % 3 == 0 { resets.append(t.addingTimeInterval(9000)) }
+            }
+            let now = start.addingTimeInterval(12*86400+3600)
+            let result = log.summary(at:now, resetDates:resets, coverage:true, failed:false)
+            try check(result.0.contains("20/时") && result.1 == "同频次日重置 4/12", "Counter or empirical denominator incorrect")
+            log.record(.init(cycle:"r",count:1), at:now.addingTimeInterval(300), eligible:true)
+            try check(log.points.last?.count == 380, "Counter regression replayed")
+            log.record(.init(cycle:"s",count:3), at:now.addingTimeInterval(600), eligible:true)
+            log.record(.init(cycle:"r",count:9999), at:now.addingTimeInterval(900), eligible:true)
+            try check(log.points.count == 1 && log.summary(at:now.addingTimeInterval(900), resetDates:resets, coverage:true, failed:false).0 == "爱心采样中", "New cycle or reconnect created spike")
         }
         print("\n\(passed) model, network and navigation tests passed. All HTTP requests used local URLProtocol stubs.")
     }

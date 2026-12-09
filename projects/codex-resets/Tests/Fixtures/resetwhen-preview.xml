@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>ResetWhen</title>
+<item>
+<title>Neon cache rollout</title><link>https://x.com/_mohansolo/status/2123848516581892181</link>
+<guid>resetwhen:test-preview</guid><pubDate>Fri, 20 Nov 2026 18:38:40 GMT</pubDate><category>limit_change</category>
+<description><![CDATA[The team announced a follow-up reset once rollout completed. | Type: Limit change | Models: Gemini | Tiers: Paid]]></description>
+</item>
+<item><title>Global quota reset</title><link>https://x.com/_mohansolo/status/2122836883877347836</link>
+<guid>resetwhen:test-completed</guid><pubDate>Tue, 17 Nov 2026 23:38:48 GMT</pubDate><category>full_reset</category>
+<description>Quota reset for all users. | Type: Full reset | Models: all | Tiers: all</description></item>
+</channel></rss>

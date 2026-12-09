@@ -364,7 +364,7 @@ struct ReactionBadge: View {
     }
 
     private var sourceTitle: String {
-        if compact { return "来源 ↗" }
+        if compact { return feed.platform == .antigravity ? "预测 ↗" : "来源 ↗" }
         return feed.platform.sourceCredit
     }
 
