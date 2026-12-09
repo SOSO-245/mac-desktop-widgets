@@ -12,6 +12,7 @@ import AppKit
     var moveWork: DispatchWorkItem?
     let d = UserDefaults.standard
     func start(panel: NSWindow, changed: @escaping () -> Void, settings: @escaping () -> Void) {
+        SuiteStartupBridge.shared.start()
         self.panel = panel; self.changed = changed; self.settings = settings
         guard timer == nil else { return }
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(receive(_:)), name: Notification.Name("local.homeatlas.toolbox.command.v1"), object: nil)
