@@ -57,3 +57,11 @@ macOS 14+；当前发布为临时签名，未公证。运行时的私人配置�
 ## 1.4.1 闪电落水
 
 碰撞检测包含闪电可见尖端，连续线段检测避免越过薄水面；边界回传与家庭概览 2.3.9 对应。新增尖端触水与未触水检查。
+
+## 1.5.0 反重力（Antigravity）重置监测、切换键与跨界面同色特效（2026-12-08）
+
+- **双平台监测与切换键**：新增 Google Antigravity（`@_mohansolo` 全站配额重置公告与统计概率预测窗口）监测支持。桌面实时卡片（小/中/大）、菜单栏浮窗、管理预览窗及系统 WidgetKit 小组件均加入平台切换键（`Codex` ⇄ `反重力`），状态持久化于 `reset.selectedPlatform.v1`，保持原有 Bundle ID 与桌面工具箱位置外观配置。
+- **双平台同色视觉区分**：Codex 统一采用霓虹粉红 `#FF59A3`；反重力统一采用电光青蓝 `#2ECCFF`，跨入左侧家庭概览/Mac 卡片时裂变为冰青闪电。
+- **跨界面预测/计划特效提醒**：后台每分钟并发同步双平台数据。任一平台出现未确认的明确重置计划或重置预测时，当前卡片外框与菜单栏立即以对应平台同色电纹提醒，并提供一键 `查看` 与 `知道了` 确认按钮。
+- **内存占用优化与构建兼容**：移除每秒定时重建桌面卡片及浮窗 `NSHostingView.rootView` 的调用，改为响应式 SwiftUI 视图 + `TimelineView(.everyMinute)`，消除长时运行内存累积；`build.py` 新增仅有 CommandLineTools（无 `Xcode.app`）时的 `xcrun swiftc` 通用二进制构建支持。
+- **验证**：`ModelTests` 27 项、`OriginalPostTests` 10 项、`ReactionTests` 6649 项、`ReactionTransportTests`（双平台零写隔离校验）、`MenuCustomizationTests` 9 项与 `ElectricBorderTests` 12 张离屏渲染（360 帧）全部通过。

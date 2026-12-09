@@ -10,6 +10,7 @@ import hashlib
 import json
 import pathlib
 import plistlib
+import shutil
 import subprocess
 import tempfile
 
@@ -48,7 +49,7 @@ def generate_project():
     def d(values):
         return '{ ' + ' '.join(key + ' = ' + value + ';' for key, value in values.items()) + ' }'
 
-    source_names = ['ToolboxShared.swift', 'ToolboxBridge.swift', 'AppSettings.swift', 'LiveDesktopCard.swift', 'LiveReactions.swift', 'DesktopReactions.swift', 'ReactionModel.swift', 'AppUpdater.swift', 'StatusPopover.swift', 'WidgetSelfRepair.swift', 'MenuCustomization.swift', 'Model.swift', 'ResetCard.swift', 'Host.swift', 'Widget.swift']
+    source_names = ['SuiteStartupBridge.swift', 'ToolboxShared.swift', 'ToolboxBridge.swift', 'AppSettings.swift', 'LiveDesktopCard.swift', 'LiveReactions.swift', 'DesktopReactions.swift', 'ReactionModel.swift', 'AppUpdater.swift', 'StatusPopover.swift', 'WidgetSelfRepair.swift', 'MenuCustomization.swift', 'Model.swift', 'ResetCard.swift', 'Host.swift', 'Widget.swift']
     for name in source_names:
         obj(name, d({'isa': 'PBXFileReference', 'lastKnownFileType': 'sourcecode.swift',
                      'path': q('Sources/' + name), 'sourceTree': q('<group>')}))
@@ -66,7 +67,7 @@ def generate_project():
     obj('app-resources', d({'isa': 'PBXResourcesBuildPhase', 'buildActionMask': '2147483647',
                            'files': arr([ident('icon-build')]), 'runOnlyForDeploymentPostprocessing': '0'}))
 
-    target_sources = [('app', ['ToolboxShared.swift', 'ToolboxBridge.swift', 'AppSettings.swift', 'LiveDesktopCard.swift', 'LiveReactions.swift', 'DesktopReactions.swift', 'ReactionModel.swift', 'AppUpdater.swift', 'StatusPopover.swift', 'WidgetSelfRepair.swift', 'MenuCustomization.swift', 'Model.swift', 'ResetCard.swift', 'Host.swift']),
+    target_sources = [('app', ['SuiteStartupBridge.swift', 'ToolboxShared.swift', 'ToolboxBridge.swift', 'AppSettings.swift', 'LiveDesktopCard.swift', 'LiveReactions.swift', 'DesktopReactions.swift', 'ReactionModel.swift', 'AppUpdater.swift', 'StatusPopover.swift', 'WidgetSelfRepair.swift', 'MenuCustomization.swift', 'Model.swift', 'ResetCard.swift', 'Host.swift']),
                       ('widget', ['Model.swift', 'ResetCard.swift', 'Widget.swift'])]
     for target, files in target_sources:
         is_widget = target == 'widget'
@@ -135,7 +136,7 @@ def generate_project():
     }), encoding='utf-8')
 
     common = {
-        'CFBundleDevelopmentRegion': 'zh_CN', 'CFBundleShortVersionString': '1.4.4',
+        'CFBundleDevelopmentRegion': 'zh_CN', 'CFBundleShortVersionString': '1.5.0',
         'CFBundleVersion': datetime.datetime.now().strftime('%Y%m%d%H%M%S'),
         'CFBundleExecutable': '$(EXECUTABLE_NAME)', 'CFBundleIdentifier': '$(PRODUCT_BUNDLE_IDENTIFIER)',
         'CFBundleName': '$(PRODUCT_NAME)', 'LSMinimumSystemVersion': '14.0',
@@ -176,6 +177,108 @@ def register_app(source, destination):
     run(['pluginkit', '-a', destination / 'Contents/PlugIns' / (WIDGET_NAME + '.appex')])
 
 
+def has_xcodebuild():
+    if not shutil.which('xcodebuild'):
+        return False
+    probe = subprocess.run(['xcodebuild', '-version'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return probe.returncode == 0
+
+
+def build_with_swiftc(build, version, build_number):
+    release = build / 'Release'
+    release.mkdir(parents=True, exist_ok=True)
+    modcache = build / 'ModuleCache'
+    modcache.mkdir(parents=True, exist_ok=True)
+    app = release / (APP_NAME + '.app')
+    contents = app / 'Contents'
+    app_macos = contents / 'MacOS'
+    app_res = contents / 'Resources'
+    app_plugins = contents / 'PlugIns'
+    app_macos.mkdir(parents=True, exist_ok=True)
+    app_res.mkdir(parents=True, exist_ok=True)
+    app_plugins.mkdir(parents=True, exist_ok=True)
+
+    appex = build / (WIDGET_NAME + '.appex')
+    w_contents = appex / 'Contents'
+    w_macos = w_contents / 'MacOS'
+    w_res = w_contents / 'Resources'
+    w_macos.mkdir(parents=True, exist_ok=True)
+    w_res.mkdir(parents=True, exist_ok=True)
+
+    widget_files = [str(ROOT / 'Sources' / n) for n in ['Model.swift', 'ResetCard.swift', 'Widget.swift']]
+    widget_slices = []
+    for arch in ['arm64', 'x86_64']:
+        out = build / f'widget-{arch}'
+        run([
+            'xcrun', 'swiftc', '-module-cache-path', modcache, '-swift-version', '5',
+            '-parse-as-library', '-application-extension', '-O', '-module-name', WIDGET_NAME,
+            '-target', f'{arch}-apple-macos14.0', *widget_files, '-o', out,
+        ])
+        widget_slices.append(out)
+    widget_bin = w_macos / WIDGET_NAME
+    run(['lipo', '-create', *widget_slices, '-output', widget_bin])
+    widget_bin.chmod(0o755)
+
+    widget_info = {
+        'CFBundleDevelopmentRegion': 'zh_CN',
+        'CFBundleDisplayName': APP_NAME,
+        'CFBundleExecutable': WIDGET_NAME,
+        'CFBundleIdentifier': BUNDLE_ID + '.Widget',
+        'CFBundleName': WIDGET_NAME,
+        'CFBundlePackageType': 'XPC!',
+        'CFBundleShortVersionString': version,
+        'CFBundleSupportedPlatforms': ['MacOSX'],
+        'CFBundleVersion': build_number,
+        'LSMinimumSystemVersion': '14.0',
+        'NSExtension': {'NSExtensionPointIdentifier': 'com.apple.widgetkit-extension'},
+    }
+    (w_contents / 'Info.plist').write_bytes(plistlib.dumps(widget_info))
+    meta_src = ROOT / 'Assets/Metadata.appintents'
+    if meta_src.is_dir():
+        run(['ditto', '--norsrc', meta_src, w_res / 'Metadata.appintents'])
+    run(['xattr', '-cr', appex])
+    run(['codesign', '--force', '--sign', '-', '--entitlements', ROOT / 'widget.entitlements', appex])
+    run(['codesign', '--verify', '--deep', '--strict', appex])
+
+    app_sources = ['SuiteStartupBridge.swift', 'ToolboxShared.swift', 'ToolboxBridge.swift', 'AppSettings.swift', 'LiveDesktopCard.swift', 'LiveReactions.swift', 'DesktopReactions.swift', 'ReactionModel.swift', 'AppUpdater.swift', 'StatusPopover.swift', 'WidgetSelfRepair.swift', 'MenuCustomization.swift', 'Model.swift', 'ResetCard.swift', 'Host.swift']
+    app_files = [str(ROOT / 'Sources' / n) for n in app_sources]
+    sparkle_flags = updater_build.compile_flags(ROOT)
+    app_slices = []
+    for arch in ['arm64', 'x86_64']:
+        out = build / f'app-{arch}'
+        run([
+            'xcrun', 'swiftc', '-module-cache-path', modcache, '-swift-version', '5',
+            '-O', '-module-name', APP_TARGET, '-target', f'{arch}-apple-macos14.0',
+            *sparkle_flags, *app_files, '-o', out,
+        ])
+        app_slices.append(out)
+    app_bin = app_macos / APP_NAME
+    run(['lipo', '-create', *app_slices, '-output', app_bin])
+    app_bin.chmod(0o755)
+
+    (contents / 'PkgInfo').write_bytes(b'APPL????')
+    app_info = {
+        'CFBundleDevelopmentRegion': 'zh_CN',
+        'CFBundleDisplayName': APP_NAME,
+        'CFBundleExecutable': APP_NAME,
+        'CFBundleIconFile': 'AppIcon',
+        'CFBundleIdentifier': BUNDLE_ID,
+        'CFBundleName': APP_NAME,
+        'CFBundlePackageType': 'APPL',
+        'CFBundleShortVersionString': version,
+        'CFBundleSupportedPlatforms': ['MacOSX'],
+        'CFBundleVersion': build_number,
+        'LSMinimumSystemVersion': '14.0',
+        'LSUIElement': True,
+        'NSPrincipalClass': 'NSApplication',
+        'CFBundleURLTypes': [{'CFBundleURLName': BUNDLE_ID + '.navigation', 'CFBundleURLSchemes': ['codexresets']}],
+    }
+    (contents / 'Info.plist').write_bytes(plistlib.dumps(app_info))
+    (app_res / 'AppIcon.icns').write_bytes((ROOT / 'Assets/AppIcon.icns').read_bytes())
+    run(['ditto', '--norsrc', appex, app_plugins / (WIDGET_NAME + '.appex')])
+    return app
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--install', action='store_true', help='Copy and register the new app in ~/Applications')
@@ -188,9 +291,13 @@ def main():
         return
 
     build = pathlib.Path(tempfile.mkdtemp(prefix='codexresets-build-'))
-    run(['xcodebuild', '-project', PROJECT, '-target', APP_TARGET, '-configuration', 'Release',
-         'SYMROOT=' + str(build), 'CODE_SIGN_IDENTITY=-', '-quiet'], cwd=ROOT)
-    source = build / 'Release' / (APP_NAME + '.app')
+    if has_xcodebuild():
+        run(['xcodebuild', '-project', PROJECT, '-target', APP_TARGET, '-configuration', 'Release',
+             'SYMROOT=' + str(build), 'CODE_SIGN_IDENTITY=-', '-quiet'], cwd=ROOT)
+        source = build / 'Release' / (APP_NAME + '.app')
+    else:
+        app_plist = plistlib.loads((ROOT / 'app-Info.plist').read_bytes())
+        source = build_with_swiftc(build, app_plist['CFBundleShortVersionString'], app_plist['CFBundleVersion'])
     # Ship attribution with the native turbulence/glow adaptation, before signing.
     (source / 'Contents/Resources/ElectricBorder-MIT.txt').write_bytes((ROOT / 'Assets/ElectricBorder-MIT.txt').read_bytes())
     updater_build.finish(ROOT, source)

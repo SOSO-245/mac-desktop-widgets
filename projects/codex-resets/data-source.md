@@ -133,5 +133,35 @@ OpenAPI 声明的错误 JSON 类型为 `application/problem+json`，包含 `type
 - `Tests/Fixtures/openapi.json`：站点公开 OpenAPI schema。
 - `Tests/Fixtures/status-null.json`：按 schema 构造的空状态与 nullable 字段测试（非实测数据）。
 - `Tests/Fixtures/resets-empty.json`：按 schema 构造的空历史测试；历史 `data` 应为空数组，不是 `null`（非实测数据）。
+- `Tests/Fixtures/antigravity-primary.html`：反重力主源 `agr-resets-json` 离线解析夹具。
+- `Tests/Fixtures/antigravity-backup.json`：反重力备份源 `resetgemini.com/data/resets.json` 离线解析夹具。
 
 这些文件仅用于离线解码和语义测试。未来需要更新时直接重新请求公开 API；不包含用户账户、凭据或私有家庭数据。
+
+---
+
+# 反重力（Google Antigravity）数据来源与预测口径（1.5.0 新增）
+
+反重力模式追踪谷歌 Antigravity 工程负责人 Varun Mohan（`@_mohansolo`）在 X 发布的**全站免费配额重置公告**，以及基于历史公告拟合的统计概率预测窗口。该数据与个人 5 小时 / 7 天账号实时剩余额度无关。
+
+## 已核验的公开接口
+
+1. **重置与预测主源**：`https://antigravity-reset.org/zh-CN`
+   - 免登录中文追踪站（支持 `Last-Modified` / `If-Modified-Since` 条件请求）。
+   - 解析页面内嵌结构化 `<script type="application/json" id="agr-resets-json">`，读取每次官方重置的 `id`、`iso_utc`、`scope`（`gemini` / `multi` / `all`）及 `@_mohansolo` X 原帖直链。
+2. **重置备份兜底源**：`https://resetgemini.com/data/resets.json`
+   - 公开 `CC BY 4.0` JSON 接口，支持 `ETag` 条件请求；主源不可用时自动筛选 `kind == "reset"` 且 `product == "antigravity"` 的记录作为兜底。
+3. **实时催更计数接口**：`https://resetgemini.com/api/nudge`
+   - 只读 `GET` 返回当前周期计数 `{"cycle": "...", "count": Int, "since": Date}`（每 30 秒只读轮询，同周期正增量自动飘起电光青蓝爱心）。
+   - 仅当用户主动点击爱心按钮时发送 `POST {"cycle": String, "n": 1}`，防在途连点且失败不自动重试；演示与测试模式零网络写入。
+
+## 统计概率预测模型
+
+与 `antigravity-reset.org` 保持同一统计口径（`AntigravityForecastEngine`）：
+- **近期高频样本**：取最近一次重置前 45 天内的官方全站重置记录（若不足 4 条则取最近 6 条），计算相邻重置间隔的中位数 `medianDays` 与均值 `recentMeanDays`。
+- **三档概率状态**（`ratio = elapsedDays / medianDays`）：
+  - `cooling`（`ratio < 0.70`）：冷却期，不触发电纹特效；
+  - `inWindow`（`0.70 ≤ ratio ≤ 1.15`）：已进入预测窗口，触发电光青蓝电纹提醒；
+  - `overdue`（`ratio > 1.15`）：超期高概率窗口，触发电光青蓝电纹提醒（从 `inWindow` 升级到 `overdue` 会重新提醒）。
+- **高发时段**：结合太平洋时间（`America/Los_Angeles`，自动适配夏令时）工作日 10:00–16:00 PT（排除周日）按本地时区换算下一高发窗口。
+
