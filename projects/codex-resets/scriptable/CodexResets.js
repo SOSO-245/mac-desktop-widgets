@@ -1,18 +1,41 @@
 // Variables used by Scriptable.
 // icon-color: teal; icon-glyph: history;
-// Codex 重置手机版 · Scriptable · 无需账户、密钥或电脑供数。
+// Codex & 反重力重置手机版 · Scriptable · 无需账户、密钥或电脑供数。
 // codex-resets-scriptable
-const SCRIPT_VERSION = "1.1.0";
-// 数据：codex-resets.com 社区公告；不代表个人账户额度。
+const SCRIPT_VERSION = "1.2.0";
+// 数据：codex-resets.com 与 antigravity-reset.org 社区公告；不代表个人账户额度。
 const WEBSITE = "https://codex-resets.com/zh-CN";
+const AG_WEBSITE = "https://antigravity-reset.org/zh-CN";
 const API = "https://codex-resets.com/api/v1/";
+const AG_BACKUP_API = "https://resetgemini.com/data/resets.json";
 const REFRESH_MS = 5 * 60 * 1000;
 const HOUR = 3600000;
 
 // MODEL START — 与离线测试共用，测试数据不进入日常显示。
+const DAY = 86400000;
+const SITE_URLS = {
+  codex: "https://codex-resets.com/zh-CN",
+  antigravity: "https://antigravity-reset.org/zh-CN"
+};
 function timestamp(value) {
   if (typeof value !== "string" || !/(Z|[+-]\d\d:\d\d)$/.test(value)) return null;
   const n = Date.parse(value); return Number.isFinite(n) ? n : null;
+}
+function mapAgScope(raw) {
+  const s = typeof raw === "string" ? raw.toLowerCase() : "";
+  if (s === "all") return "ag_all";
+  if (s === "multi") return "ag_multi";
+  return "ag_gemini";
+}
+function resetTypeLabel(type) {
+  switch (type) {
+    case "regular": return "常规额度";
+    case "banked": return "储备额度";
+    case "ag_gemini": return "Gemini 配额";
+    case "ag_multi": return "多模型重置";
+    case "ag_all": return "全模型重置";
+    default: return "额度重置";
+  }
 }
 function validate(body, kind) {
   if (!body || body.meta?.api_version !== "v1" || timestamp(body.meta.generated_at) === null)
@@ -34,6 +57,124 @@ function validate(body, kind) {
   }
   return body;
 }
+function parseAntigravityHTML(html) {
+  if (typeof html !== "string") throw new Error("反重力页面格式无效");
+  const m = html.match(/<script\b[^>]*\bid=(?:"agr-resets-json"|'agr-resets-json')[^>]*>([\s\S]*?)<\/script>/i);
+  if (!m) throw new Error("缺少反重力重置数据");
+  const items = JSON.parse(m[1].trim());
+  if (!Array.isArray(items)) throw new Error("反重力数据格式无效");
+  const seen = new Set(), events = [];
+  for (const item of items) {
+    if (!item || typeof item.id !== "string" || !item.id || seen.has(item.id)) continue;
+    const t = timestamp(item.iso_utc);
+    if (t === null) continue;
+    seen.add(item.id);
+    events.push({
+      id: item.id,
+      reset_type: mapAgScope(item.scope),
+      announced_at: item.iso_utc,
+      source_url: typeof item.source_url === "string" ? item.source_url : null
+    });
+  }
+  if (!events.length) throw new Error("反重力重置记录为空");
+  events.sort((a, b) => timestamp(b.announced_at) - timestamp(a.announced_at));
+  return events;
+}
+function parseAntigravityBackup(body) {
+  if (!body || body.meta?.api_version !== "v1" || timestamp(body.meta?.generated_at) === null || !Array.isArray(body.data))
+    throw new Error("反重力备用数据格式无效");
+  const seen = new Set(), events = [];
+  for (const item of body.data) {
+    if (!item || item.kind !== "reset") continue;
+    if (item.product != null && item.product !== "antigravity") continue;
+    if (typeof item.id !== "string" || !item.id || seen.has(item.id)) continue;
+    if (timestamp(item.announced_at) === null) continue;
+    seen.add(item.id);
+    events.push({
+      id: item.id,
+      reset_type: mapAgScope(item.scope),
+      announced_at: item.announced_at,
+      source_url: typeof item.source?.url === "string" ? item.source.url : null
+    });
+  }
+  if (!events.length) throw new Error("反重力备用记录为空");
+  events.sort((a, b) => timestamp(b.announced_at) - timestamp(a.announced_at));
+  return { events, generatedAt: timestamp(body.meta.generated_at) };
+}
+function quantile(sorted, q) {
+  if (!sorted.length) return 0;
+  if (sorted.length === 1) return sorted[0];
+  const pos = (sorted.length - 1) * Math.min(1, Math.max(0, q));
+  const base = Math.floor(pos), rest = pos - base;
+  return base + 1 < sorted.length ? sorted[base] + rest * (sorted[base + 1] - sorted[base]) : sorted[base];
+}
+function ptParts(ms) {
+  try {
+    if (typeof Intl !== "undefined" && Intl.DateTimeFormat) {
+      const fmt = new Intl.DateTimeFormat("en-US", {
+        timeZone: "America/Los_Angeles",
+        year: "numeric", month: "2-digit", day: "2-digit",
+        hour: "2-digit", minute: "2-digit", second: "2-digit",
+        weekday: "short", hour12: false
+      });
+      const map = {};
+      for (const p of fmt.formatToParts(new Date(ms))) map[p.type] = p.value;
+      const hour = Number(map.hour) % 24;
+      return {
+        year: Number(map.year), month: Number(map.month), day: Number(map.day),
+        hour, minute: Number(map.minute), second: Number(map.second),
+        weekday: map.weekday
+      };
+    }
+  } catch (_) {}
+  const d = new Date(ms - 8 * HOUR);
+  const names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  return {
+    year: d.getUTCFullYear(), month: d.getUTCMonth() + 1, day: d.getUTCDate(),
+    hour: d.getUTCHours(), minute: d.getUTCMinutes(), second: d.getUTCSeconds(),
+    weekday: names[d.getUTCDay()]
+  };
+}
+function nextPeakWindow(now) {
+  const baseMs = now - (ptParts(now).hour * 3600 + ptParts(now).minute * 60 + ptParts(now).second) * 1000;
+  for (let offset = 0; offset < 10; offset++) {
+    const approxMid = baseMs + offset * DAY + 12 * HOUR;
+    const p = ptParts(approxMid);
+    if (p.weekday === "Sun") continue;
+    const startGuess = approxMid - (p.hour - 10) * HOUR - p.minute * 60000 - p.second * 1000;
+    const ps = ptParts(startGuess);
+    const start = startGuess - (ps.hour - 10) * HOUR - ps.minute * 60000 - ps.second * 1000;
+    const end = start + 6 * HOUR;
+    if (end > now) return { peakStart: start, peakEnd: end };
+  }
+  const fallback = now + HOUR;
+  return { peakStart: fallback, peakEnd: fallback + 6 * HOUR };
+}
+function antigravityForecast(events, now) {
+  const sorted = (events || []).filter(e => {
+    const t = timestamp(e?.announced_at);
+    return t !== null && t <= now;
+  }).sort((a, b) => timestamp(b.announced_at) - timestamp(a.announced_at));
+  if (sorted.length < 2) return null;
+  const latest = timestamp(sorted[0].announced_at);
+  const cutoff = latest - 45 * DAY;
+  const recent = sorted.filter(e => timestamp(e.announced_at) >= cutoff);
+  const sample = recent.length >= 4 ? recent : sorted.slice(0, Math.min(6, sorted.length));
+  const gaps = [];
+  for (let i = 0; i < sample.length - 1; i++) {
+    const diff = (timestamp(sample[i].announced_at) - timestamp(sample[i + 1].announced_at)) / DAY;
+    if (diff > 0) gaps.push(diff);
+  }
+  if (!gaps.length) return null;
+  const sortedGaps = [...gaps].sort((a, b) => a - b);
+  const medianDays = quantile(sortedGaps, 0.5);
+  const recentMeanDays = gaps.reduce((s, v) => s + v, 0) / gaps.length;
+  const elapsedDays = Math.max(0, (now - latest) / DAY);
+  const ratio = medianDays > 0 ? elapsedDays / medianDays : 0;
+  const tier = ratio > 1.15 ? "overdue" : ratio >= 0.70 ? "inWindow" : "cooling";
+  const { peakStart, peakEnd } = nextPeakWindow(now);
+  return { tier, medianDays, recentMeanDays, elapsedDays, ratio, peakStart, peakEnd };
+}
 function elapsed(ms) {
   const hours = Math.max(0, Math.floor(ms / HOUR));
   return `${Math.floor(hours / 24)} 天 ${hours % 24} 小时`;
@@ -42,8 +183,8 @@ function model(status, history, now) {
   const d = status?.body?.data;
   const records = (history?.body?.data || []).filter(e => timestamp(e.announced_at) <= now)
     .sort((a,b) => timestamp(b.announced_at) - timestamp(a.announced_at)).slice(0,3);
-  const result = {phase:"unavailable", records, last:null, deadline:null, total:null, average:null,
-    checkedAt:status?.checkedAt || null, stale:!d || Boolean(status.issue), watch:false};
+  const result = {platform:"codex", phase:"unavailable", records, last:null, deadline:null, total:null, average:null,
+    median:null, forecast:null, checkedAt:status?.checkedAt || null, stale:!d || Boolean(status.issue), watch:false};
   if (!d) return result;
   result.stale = result.stale || now - status.checkedAt > HOUR || now < status.checkedAt ||
     now - timestamp(status.body.meta.generated_at) > 6 * HOUR;
@@ -62,6 +203,78 @@ function model(status, history, now) {
   }
   return result;
 }
+function antigravityModel(record, now) {
+  const valid = (record?.events || []).filter(e => {
+    const t = timestamp(e?.announced_at);
+    return t !== null && t <= now;
+  }).sort((a, b) => timestamp(b.announced_at) - timestamp(a.announced_at));
+  const result = {
+    platform: "antigravity",
+    phase: "unavailable",
+    records: valid.slice(0, 3),
+    last: valid.length ? timestamp(valid[0].announced_at) : null,
+    deadline: null,
+    total: valid.length ? valid.length : null,
+    average: null,
+    median: null,
+    forecast: null,
+    checkedAt: record?.checkedAt || null,
+    stale: !valid.length || Boolean(record?.issue),
+    watch: false
+  };
+  if (!valid.length) return result;
+  const genAt = Number.isFinite(record.generatedAt) ? record.generatedAt : result.last;
+  result.stale = result.stale || !Number.isFinite(record.checkedAt) || now - record.checkedAt > HOUR ||
+    now < record.checkedAt || (genAt && now - genAt > 6 * HOUR);
+  const fc = antigravityForecast(valid, now);
+  result.forecast = fc;
+  if (fc) {
+    result.average = fc.recentMeanDays;
+    result.median = fc.medianDays;
+    if (fc.tier === "overdue" || fc.tier === "inWindow") {
+      result.phase = "forecast";
+      result.watch = true;
+    } else {
+      result.phase = "elapsed";
+    }
+  } else {
+    result.phase = result.last === null ? "unknown" : "elapsed";
+  }
+  return result;
+}
+function resolveViewMode(param, family, settings) {
+  const raw = typeof param === "string" ? param.trim().toLowerCase() : "";
+  const primary = settings?.primaryPlatform === "antigravity" ? "antigravity" : "codex";
+  if (raw === "codex" || raw === "c") return { mode: "single", platform: "codex" };
+  if (raw === "antigravity" || raw === "ag" || raw === "反重力") return { mode: "single", platform: "antigravity" };
+  if (raw === "both" || raw === "dual" || raw === "all" || raw === "双平台") return { mode: "both", platform: primary };
+  const def = settings?.defaultMode || "auto";
+  if (def === "codex") return { mode: "single", platform: "codex" };
+  if (def === "antigravity") return { mode: "single", platform: "antigravity" };
+  if (def === "both") return { mode: "both", platform: primary };
+  if (family === "medium" || family === "large" || family === "extraLarge") return { mode: "both", platform: primary };
+  return { mode: "single", platform: primary };
+}
+function crossPlatformAlert(viewingPlatform, codexM, agM) {
+  if (viewingPlatform === "codex") {
+    if (agM?.forecast?.tier === "overdue") return { platform: "antigravity", text: "⚡ 反重力超期高概率 · 关注重置" };
+    if (agM?.forecast?.tier === "inWindow") return { platform: "antigravity", text: "⚡ 反重力进入预测窗口" };
+    return null;
+  }
+  if (codexM?.phase === "scheduled") return { platform: "codex", text: "⚡ Codex 已公布重置计划" };
+  if (codexM?.phase === "awaiting") return { platform: "codex", text: "⚡ Codex 已到点等待确认" };
+  if (codexM?.phase === "undated") return { platform: "codex", text: "⚡ Codex 已有待定重置计划" };
+  if (codexM?.watch) return { platform: "codex", text: "⚡ Codex 观察窗口活跃" };
+  return null;
+}
+function resolveWidgetURL(view, codexM, agM) {
+  if (view.mode === "single") return SITE_URLS[view.platform] || SITE_URLS.codex;
+  const codexHot = codexM && (codexM.phase === "scheduled" || codexM.phase === "awaiting" || codexM.phase === "undated" || codexM.watch);
+  const agHot = Boolean(agM?.watch);
+  if (agHot && !codexHot) return SITE_URLS.antigravity;
+  if (codexHot && !agHot) return SITE_URLS.codex;
+  return SITE_URLS[view.platform] || SITE_URLS.codex;
+}
 function retryTime(header, now) {
   if (!header) return now + REFRESH_MS;
   const seconds = /^\d+$/.test(String(header)) ? Number(header) : null;
@@ -70,9 +283,17 @@ function retryTime(header, now) {
 }
 function nextRefresh(m, now) {
   const dates = [now + REFRESH_MS];
-  if (m.phase === "scheduled") dates.push(m.deadline);
-  if (m.phase === "elapsed") dates.push(m.last + (Math.floor((now-m.last)/HOUR)+1)*HOUR);
+  if (m.phase === "scheduled" && m.deadline) dates.push(m.deadline);
+  if ((m.phase === "elapsed" || m.phase === "forecast") && m.last !== null) {
+    dates.push(m.last + (Math.floor((now - m.last) / HOUR) + 1) * HOUR);
+  }
   return new Date(Math.max(now + 1000, Math.min(...dates)));
+}
+function combinedNextRefresh(view, codexM, agM, now) {
+  const candidates = [];
+  if (view.mode === "both" || view.platform === "codex") candidates.push(nextRefresh(codexM, now).getTime());
+  if (view.mode === "both" || view.platform === "antigravity") candidates.push(nextRefresh(agM, now).getTime());
+  return new Date(Math.min(...candidates));
 }
 // MODEL END
 
@@ -139,11 +360,29 @@ async function scriptUpdate() {
 const fm = FileManager.local();
 const cacheDir = fm.joinPath(fm.documentsDirectory(), "CodexResetsMobile-v1");
 try { if (!fm.fileExists(cacheDir)) fm.createDirectory(cacheDir, true); } catch (_) {}
+
+function readSettings() {
+  try {
+    const raw = fm.readString(fm.joinPath(cacheDir, "settings.json"));
+    const s = JSON.parse(raw);
+    return {
+      defaultMode: ["auto", "codex", "antigravity", "both"].includes(s?.defaultMode) ? s.defaultMode : "auto",
+      primaryPlatform: s?.primaryPlatform === "antigravity" ? "antigravity" : "codex"
+    };
+  } catch (_) { return { defaultMode: "auto", primaryPlatform: "codex" }; }
+}
+function saveSettings(s) {
+  try { fm.writeString(fm.joinPath(cacheDir, "settings.json"), JSON.stringify(s)); } catch (_) {}
+}
 function readCache(kind) {
   try {
     const raw = fm.readString(fm.joinPath(cacheDir, kind + ".json"));
     if (raw.length > 256000) return null;
     const c = JSON.parse(raw);
+    if (kind === "antigravity") {
+      if (c.events && (!Array.isArray(c.events) || !Number.isFinite(c.checkedAt))) return null;
+      return c;
+    }
     if (c.body) validate(c.body, kind);
     if (c.body && !Number.isFinite(c.checkedAt)) return null;
     return c;
@@ -160,7 +399,7 @@ function header(response, name) {
 async function fetchData(kind, force) {
   const old = readCache(kind), now = Date.now();
   if (old?.retryAt > now) return {...old, issue:true};
-  if (!force && old?.body && now >= old.checkedAt && now-old.checkedAt < REFRESH_MS) return old;
+  if (!force && old?.body && now >= old.checkedAt && now - old.checkedAt < REFRESH_MS) return old;
   try {
     const req = new Request(API + (kind === "status" ? "status" : "resets?limit=3&order=desc"));
     req.timeoutInterval = 8;
@@ -180,95 +419,413 @@ async function fetchData(kind, force) {
     saveCache(kind,cached);return cached;
   } catch (_) { return {...(old || {}),issue:true}; }
 }
-
-const results = await Promise.all([fetchData("status",!config.runsInWidget),fetchData("history",!config.runsInWidget)]);
-const now = Date.now(), m = model(results[0],results[1],now);
-const C = {white:new Color("F5F7FF"),dim:new Color("ACBED5"),muted:new Color("7F96B1"),
-  green:new Color("60FFBC"),pink:new Color("FF79B8"),purple:new Color("B59AFF")};
-const font = (n,bold=false) => bold ? Font.boldSystemFont(n) : Font.mediumSystemFont(n);
-function text(parent,value,size=12,color=C.white,bold=false) {
-  const t=parent.addText(String(value));t.font=font(size,bold);t.textColor=color;
-  t.lineLimit=1;t.minimumScaleFactor=0.65;return t;
+async function fetchAntigravity(force) {
+  const old = readCache("antigravity"), now = Date.now();
+  if (!force && old?.events?.length && now >= old.checkedAt && now - old.checkedAt < REFRESH_MS) return old;
+  let retryAt = old?.retryAt || 0;
+  let backupRetryAt = old?.backupRetryAt || 0;
+  if (retryAt <= now) {
+    try {
+      const req = new Request(AG_WEBSITE);
+      req.timeoutInterval = 8;
+      req.headers = {Accept:"text/html", "Cache-Control":"no-cache"};
+      if (old?.etag && old?.events?.length) req.headers["If-None-Match"] = old.etag;
+      if (old?.lastModified && old?.events?.length) req.headers["If-Modified-Since"] = old.lastModified;
+      const raw = await req.loadString(), code = req.response?.statusCode;
+      if (code === 429) {
+        retryAt = retryTime(header(req.response, "retry-after"), now);
+      } else if (code === 304 && old?.events?.length) {
+        const cached = {
+          ...old,
+          checkedAt: now,
+          issue: false,
+          retryAt: 0
+        };
+        saveCache("antigravity", cached);
+        return cached;
+      } else if (code === 200 && raw.length <= 512000) {
+        const events = parseAntigravityHTML(raw);
+        const cached = {
+          events,
+          generatedAt: now,
+          checkedAt: now,
+          etag: header(req.response, "etag") || old?.etag || null,
+          lastModified: header(req.response, "last-modified") || old?.lastModified || null,
+          backupEtag: old?.backupEtag || null,
+          retryAt: 0,
+          backupRetryAt,
+          issue: false
+        };
+        saveCache("antigravity", cached);
+        return cached;
+      }
+    } catch (_) {}
+  }
+  if (backupRetryAt <= now) {
+    try {
+      const req = new Request(AG_BACKUP_API);
+      req.timeoutInterval = 8;
+      req.headers = {Accept:"application/json", "Cache-Control":"no-cache"};
+      if (old?.backupEtag && old?.events?.length) req.headers["If-None-Match"] = old.backupEtag;
+      const raw = await req.loadString(), code = req.response?.statusCode;
+      if (code === 429) {
+        backupRetryAt = retryTime(header(req.response, "retry-after"), now);
+      } else if (code === 304 && old?.events?.length) {
+        const cached = {
+          ...old,
+          checkedAt: now,
+          issue: false,
+          retryAt,
+          backupRetryAt: 0
+        };
+        saveCache("antigravity", cached);
+        return cached;
+      } else if (code === 200 && raw.length <= 256000) {
+        const parsed = parseAntigravityBackup(JSON.parse(raw));
+        const cached = {
+          events: parsed.events,
+          generatedAt: parsed.generatedAt,
+          checkedAt: now,
+          etag: old?.etag || null,
+          lastModified: old?.lastModified || null,
+          backupEtag: header(req.response, "etag") || old?.backupEtag || null,
+          retryAt,
+          backupRetryAt: 0,
+          issue: false
+        };
+        saveCache("antigravity", cached);
+        return cached;
+      }
+    } catch (_) {}
+  }
+  const failed = { ...(old || {}), retryAt, backupRetryAt, issue: true };
+  if (retryAt > now || backupRetryAt > now) saveCache("antigravity", failed);
+  return failed;
 }
-function row(parent) { const s=parent.addStack();s.layoutHorizontally();s.centerAlignContent();return s; }
-function column(parent) { const s=parent.addStack();s.layoutVertically();s.spacing=3;return s; }
+
+const forceFetch = !config.runsInWidget;
+const [statusRes, historyRes, agRes] = await Promise.all([
+  fetchData("status", forceFetch),
+  fetchData("history", forceFetch),
+  fetchAntigravity(forceFetch)
+]);
+const now = Date.now();
+const codexM = model(statusRes, historyRes, now);
+const agM = antigravityModel(agRes, now);
+
+const C = {
+  white: new Color("F5F7FF"),
+  dim: new Color("ACBED5"),
+  muted: new Color("7F96B1"),
+  green: new Color("60FFBC"),
+  pink: new Color("FF59A3"),
+  cyan: new Color("2ECCFF")
+};
+const font = (n, bold = false) => bold ? Font.boldSystemFont(n) : Font.mediumSystemFont(n);
+function text(parent, value, size = 12, color = C.white, bold = false) {
+  const t = parent.addText(String(value));
+  t.font = font(size, bold);
+  t.textColor = color;
+  t.lineLimit = 1;
+  t.minimumScaleFactor = 0.65;
+  return t;
+}
+function row(parent, spacing = 0) { const s = parent.addStack(); s.layoutHorizontally(); s.centerAlignContent(); s.spacing = spacing; return s; }
+function column(parent, spacing = 3) { const s = parent.addStack(); s.layoutVertically(); s.spacing = spacing; return s; }
 function formatDate(time) {
-  if(time === null) return "—";
-  const d=new Date(time),p=n=>String(n).padStart(2,"0");
-  return `${p(d.getMonth()+1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  if (time === null || !Number.isFinite(time)) return "—";
+  const d = new Date(time), p = n => String(n).padStart(2, "0");
+  return `${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+function formatShortTime(time) {
+  if (time === null || !Number.isFinite(time)) return "—";
+  const d = new Date(time), p = n => String(n).padStart(2, "0");
+  return `${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 function timeLabel(time) { return time ? formatDate(time).split(" ")[1] : "待更新"; }
-function rule(parent) {
-  const s=parent.addStack();s.size=new Size(0,1);s.backgroundColor=new Color("FFFFFF",0.13);
+function rule(parent) { const s = parent.addStack(); s.size = new Size(0, 1); s.backgroundColor = new Color("FFFFFF", 0.13); }
+function stat(parent, title, value, color = C.white) {
+  const s = column(parent, 2); text(s, title, 10, C.dim); text(s, value, 15, color, true); return s;
 }
-function stat(parent,title,value,color=C.white) {
-  const s=column(parent);text(s,title,10,C.dim);text(s,value,16,color,true);return s;
+function platformMeta(p) {
+  return p === "antigravity"
+    ? { name: "反重力重置", short: "反重力", accent: C.cyan, credit: "Antigravity Reset ↗" }
+    : { name: "Codex 重置", short: "Codex", accent: C.pink, credit: "Codex Resets ↗" };
 }
-const w=new ListWidget(),bg=new LinearGradient();
-bg.colors=[new Color("143D45"),new Color("0B1428"),new Color("292344")];
-bg.locations=[0,0.5,1];bg.startPoint=new Point(0,0);bg.endPoint=new Point(1,1);
-w.backgroundGradient=bg;w.url=WEBSITE;w.refreshAfterDate=nextRefresh(m,now);
-w.setPadding(12,16,12,16);w.spacing=0;
-let family=config.widgetFamily;
-if(!config.runsInWidget) {
-  const a=new Alert();a.title="Codex 重置";a.message="选择预览尺寸。桌面会自动使用所添加的尺寸。";
-  ["小号","中号","大号",`检查脚本更新 · ${SCRIPT_VERSION}`].forEach(s=>a.addAction(s));a.addCancelAction("取消");
-  const choice=await a.presentSheet();if(choice===3)await scriptUpdate();family=["small","medium","large"][choice] || "medium";
+function headingText(m) {
+  if (m.platform === "antigravity" && m.phase === "forecast") {
+    return m.forecast?.tier === "overdue" ? "高概率预测窗口" : "进入预测窗口";
+  }
+  return {
+    scheduled: "计划重置倒计时",
+    awaiting: "已到计划时间",
+    undated: "已有重置计划",
+    forecast: "进入预测窗口",
+    elapsed: "已重置",
+    unknown: "暂无重置记录",
+    unavailable: "暂时无法更新"
+  }[m.phase] || "暂无重置记录";
 }
-family=["small","medium","large","extraLarge"].includes(family)?family:"small";
-const small=family === "small",large=family === "large" || family === "extraLarge";
-const head=row(w);text(head,"⟳",small?18:20,C.green,true);head.addSpacer(6);
-text(head,"Codex 重置",small?12:16,C.white,true);head.addSpacer();
-if(!small) text(head,(m.stale?"缓存 · ":"")+timeLabel(m.checkedAt),10,C.dim);
-w.addSpacer(large?12:7);
-const main=large || small ? w : row(w);
-const primary=large || small ? main : column(main);
-const heading={scheduled:"计划重置倒计时",awaiting:"已到计划时间",undated:"已有重置计划",elapsed:"已重置",unknown:"暂无重置记录",unavailable:"暂时无法更新"}[m.phase];
-text(primary,heading,small?10:11,C.dim);
-primary.addSpacer(4);
-const tint=m.stale?C.dim:m.phase === "scheduled"?C.pink:C.green;
-if(m.phase === "scheduled") {
-  const t=primary.addDate(new Date(m.deadline));t.applyTimerStyle();
-  t.font=font(small?28:large?34:28,true);t.textColor=tint;t.lineLimit=1;t.minimumScaleFactor=0.5;
+function primaryTint(m) {
+  if (m.stale) return C.dim;
+  if (m.platform === "codex" && (m.phase === "scheduled" || m.phase === "awaiting" || m.phase === "undated" || m.watch)) return C.pink;
+  if (m.platform === "antigravity" && m.watch) return C.cyan;
+  return C.green;
+}
+function subtitleText(m) {
+  if (m.platform === "codex") {
+    if (m.deadline !== null) return "计划 " + formatDate(m.deadline);
+    if (m.watch) return "观察中 · 尚无明确计划";
+    if (m.phase === "unavailable") return "打开脚本重试";
+    if (m.phase === "undated") return "等待公布具体时间";
+    return "暂无重置计划";
+  }
+  if (m.phase === "unavailable") return "打开脚本重试";
+  if (m.forecast) {
+    const fc = m.forecast;
+    const pct = Math.round(fc.ratio * 100);
+    if (fc.tier === "overdue") return `超期 · 已达中位 ${pct}%`;
+    if (fc.tier === "inWindow") return `美西高峰 ${formatDate(fc.peakStart).split(" ")[0]} ${formatShortTime(fc.peakStart)}`;
+    return `冷却中 · 中位 ${fc.medianDays.toFixed(1)} 天`;
+  }
+  return "等待更多重置记录";
+}
+function addMainMetric(parent, m, size, timerSize) {
+  const tint = primaryTint(m);
+  if (m.phase === "scheduled" && m.deadline !== null) {
+    const t = parent.addDate(new Date(m.deadline));
+    t.applyTimerStyle();
+    t.font = font(timerSize, true);
+    t.textColor = tint;
+    t.lineLimit = 1;
+    t.minimumScaleFactor = 0.5;
+    return;
+  }
+  let value = "—";
+  if (m.phase === "elapsed" || m.phase === "forecast") value = m.last !== null ? elapsed(now - m.last) : "—";
+  else if (m.phase === "awaiting") value = "等待确认";
+  else if (m.phase === "undated") value = "时间待定";
+  text(parent, value, size, tint, true);
+}
+
+let settings = readSettings();
+let family = config.widgetFamily;
+if (!config.runsInWidget) {
+  function modeDesc(s) {
+    if (s.defaultMode === "both") return "全部尺寸双平台同屏";
+    if (s.defaultMode === "codex") return "单平台：Codex";
+    if (s.defaultMode === "antigravity") return "单平台：反重力";
+    return `智能（中大号双平台 / 小号${s.primaryPlatform === "antigravity" ? "反重力" : "Codex"}）`;
+  }
+  while (true) {
+    const a = new Alert();
+    a.title = "重置监测";
+    a.message = `当前默认：${modeDesc(settings)}\n可在主屏幕「编辑小组件 → Parameter」填 codex / antigravity / both 单独固定。`;
+    a.addAction("预览小号");
+    a.addAction("预览中号");
+    a.addAction("预览大号");
+    a.addAction("切换显示模式 / 平台");
+    a.addAction(`检查脚本更新 · ${SCRIPT_VERSION}`);
+    a.addCancelAction("取消");
+    const choice = await a.presentSheet();
+    if (choice === 3) {
+      const m = new Alert();
+      m.title = "选择默认显示模式";
+      m.message = "Parameter 留空时按此设置显示。";
+      m.addAction("智能默认（小号单平台：Codex + 中大号双平台）");
+      m.addAction("智能默认（小号单平台：反重力 + 中大号双平台）");
+      m.addAction("始终单平台：Codex 重置");
+      m.addAction("始终单平台：反重力重置");
+      m.addAction("全部尺寸：双平台同屏");
+      m.addCancelAction("返回");
+      const pick = await m.presentSheet();
+      if (pick === 0) settings = { defaultMode: "auto", primaryPlatform: "codex" };
+      else if (pick === 1) settings = { defaultMode: "auto", primaryPlatform: "antigravity" };
+      else if (pick === 2) settings = { defaultMode: "codex", primaryPlatform: "codex" };
+      else if (pick === 3) settings = { defaultMode: "antigravity", primaryPlatform: "antigravity" };
+      else if (pick === 4) settings = { defaultMode: "both", primaryPlatform: settings.primaryPlatform };
+      if (pick >= 0 && pick <= 4) saveSettings(settings);
+      continue;
+    }
+    if (choice === 4) { await scriptUpdate(); continue; }
+    family = ["small", "medium", "large"][choice] || "medium";
+    break;
+  }
+}
+
+family = ["small", "medium", "large", "extraLarge"].includes(family) ? family : "small";
+const small = family === "small", large = family === "large" || family === "extraLarge";
+const view = resolveViewMode(typeof args !== "undefined" ? args?.widgetParameter : "", family, settings);
+
+const w = new ListWidget(), bg = new LinearGradient();
+if (view.mode === "single" && view.platform === "antigravity") {
+  bg.colors = [new Color("0E344D"), new Color("091426"), new Color("162640")];
 } else {
-  const value=m.phase === "elapsed"?elapsed(now-m.last):
-    m.phase === "awaiting"?"等待确认":m.phase === "undated"?"时间待定":"—";
-  text(primary,value,small?22:large?32:26,tint,true);
+  bg.colors = [new Color("143D45"), new Color("0B1428"), new Color("292344")];
 }
-primary.addSpacer(5);
-text(primary,m.deadline!==null?"计划 "+formatDate(m.deadline):m.watch?"观察中 · 尚无明确计划":
-  m.phase === "unavailable"?"打开脚本重试":m.phase === "undated"?"等待公布具体时间":"暂无重置计划",small?9:10,C.dim);
-if(!small && !large) {
-  main.addSpacer(12);const side=column(main);
-  stat(side,"累计重置",m.total===null?"—":`${m.total} 次`);side.addSpacer(5);
-  stat(side,"平均间隔",m.average===null?"—":`${m.average.toFixed(1)} 天`);
-}
-if(large) {
-  w.addSpacer(12);const stats=row(w);
-  stat(stats,"最近一次",formatDate(m.last));stats.addSpacer();
-  stat(stats,"累计重置",m.total===null?"—":`${m.total} 次`);stats.addSpacer();
-  stat(stats,"平均间隔",m.average===null?"—":`${m.average.toFixed(1)} 天`);
-  w.addSpacer(10);rule(w);w.addSpacer(10);
-  const rh=row(w);text(rh,"最近记录",11,C.dim);rh.addSpacer();
-  text(rh,results[1].issue?"缓存记录":"本地时间",10,C.muted);w.addSpacer(8);
-  if(!m.records.length) text(w,results[1].body?"暂无记录":"记录暂不可用",12,C.dim);
-  m.records.forEach((e,i)=>{
-    const r=row(w);text(r,"•",14,C.green);r.addSpacer(6);
-    text(r,formatDate(timestamp(e.announced_at)),14,C.white,true);r.addSpacer();
-    text(r,e.reset_type==="regular"?"常规额度":e.reset_type==="banked"?"储备额度":"额度重置",11,C.dim);
-    if(i<m.records.length-1)w.addSpacer(8);
-  });
-}
-w.addSpacer();
-if(small) {
-  text(w,m.last!==null?"上次 "+formatDate(m.last):timeLabel(m.checkedAt),9,C.dim);w.addSpacer(4);
-  text(w,m.stale?"缓存 · 点击查看来源":"数据：Codex Resets ↗",8,C.muted);
+bg.locations = [0, 0.5, 1]; bg.startPoint = new Point(0, 0); bg.endPoint = new Point(1, 1);
+w.backgroundGradient = bg;
+w.url = resolveWidgetURL(view, codexM, agM);
+w.refreshAfterDate = combinedNextRefresh(view, codexM, agM, now);
+w.setPadding(small ? 10 : 12, small ? 14 : 16, small ? 10 : 12, small ? 14 : 16);
+w.spacing = 0;
+
+if (view.mode === "both") {
+  if (small) {
+    const head = row(w, 4);
+    text(head, "⟳", 14, C.green, true);
+    text(head, "双平台监测", 11, C.white, true);
+    head.addSpacer();
+    text(head, (codexM.stale && agM.stale) ? "缓存" : timeLabel(codexM.checkedAt || agM.checkedAt), 9, C.dim);
+    w.addSpacer(4);
+    for (const [idx, pm] of [codexM, agM].entries()) {
+      const meta = platformMeta(pm.platform);
+      const box = column(w, 1);
+      const top = row(box, 4);
+      text(top, "●", 8, meta.accent, true);
+      text(top, meta.short, 10, C.dim, true);
+      top.addSpacer();
+      text(top, pm.watch ? "提醒" : (pm.phase === "scheduled" ? "计划" : "正常"), 9, primaryTint(pm), true);
+      addMainMetric(box, pm, 16, 17);
+      if (idx === 0) { w.addSpacer(4); rule(w); w.addSpacer(4); }
+    }
+    w.addSpacer();
+    text(w, "Codex · 反重力 ↗", 8, C.muted);
+  } else {
+    const head = row(w, 6);
+    text(head, "⟳", 17, C.green, true);
+    text(head, "重置监测 · 双平台", 14, C.white, true);
+    head.addSpacer();
+    const anyStale = codexM.stale || agM.stale;
+    text(head, (anyStale ? "缓存 · " : "") + timeLabel(codexM.checkedAt || agM.checkedAt), 10, C.dim);
+    w.addSpacer(large ? 8 : 5);
+
+    const cols = row(w, 10);
+    for (const pm of [codexM, agM]) {
+      const meta = platformMeta(pm.platform);
+      const col = column(cols, 2);
+      const titleRow = row(col, 4);
+      text(titleRow, "●", 9, meta.accent, true);
+      text(titleRow, meta.name, 11, C.white, true);
+      titleRow.addSpacer();
+      text(col, headingText(pm), 9, C.dim);
+      addMainMetric(col, pm, 18, 19);
+      text(col, subtitleText(pm), 9, C.dim);
+      const summary = pm.platform === "codex"
+        ? `累计 ${pm.total === null ? "—" : pm.total + " 次"} · 均值 ${pm.average === null ? "—" : pm.average.toFixed(1) + "天"}`
+        : `统计 ${pm.total === null ? "—" : pm.total + " 次"} · 中位 ${pm.median === null ? "—" : pm.median.toFixed(1) + "天"}`;
+      text(col, summary, 8, C.muted);
+    }
+
+    if (large) {
+      w.addSpacer(8); rule(w); w.addSpacer(8);
+      const recRow = row(w, 10);
+      for (const pm of [codexM, agM]) {
+        const meta = platformMeta(pm.platform);
+        const col = column(recRow, 4);
+        text(col, `${meta.short} 最近记录`, 10, meta.accent, true);
+        if (!pm.records.length) {
+          text(col, "暂无记录", 10, C.dim);
+        } else {
+          for (const e of pm.records.slice(0, 3)) {
+            const line = row(col, 4);
+            text(line, "•", 10, meta.accent, true);
+            text(line, formatDate(timestamp(e.announced_at)), 10, C.white, true);
+            line.addSpacer();
+            text(line, resetTypeLabel(e.reset_type), 9, C.dim);
+          }
+        }
+      }
+    }
+
+    w.addSpacer();
+    const foot = row(w);
+    text(foot, "Codex Resets · Antigravity ↗", 9, C.muted);
+    foot.addSpacer();
+    text(foot, anyStale ? "缓存 · 非个人额度" : "双源公告追踪", 9, C.muted);
+  }
 } else {
-  const foot=row(w);text(foot,"数据：Codex Resets ↗",9,C.muted);foot.addSpacer();
-  text(foot,m.stale?"缓存 · 非个人额度":"公告追踪 · 非个人额度",9,C.muted);
+  const m = view.platform === "antigravity" ? agM : codexM;
+  const meta = platformMeta(m.platform);
+  const otherAlert = crossPlatformAlert(m.platform, codexM, agM);
+  if (otherAlert) {
+    const alertColor = otherAlert.platform === "antigravity" ? C.cyan : C.pink;
+    text(w, otherAlert.text, small ? 9 : 10, alertColor, true);
+    w.addSpacer(small ? 3 : 4);
+  }
+  const head = row(w, 5);
+  text(head, "⟳", small ? 15 : 18, meta.accent, true);
+  text(head, meta.name, small ? 12 : 15, C.white, true);
+  head.addSpacer();
+  if (!small) text(head, (m.stale ? "缓存 · " : "") + timeLabel(m.checkedAt), 10, C.dim);
+  w.addSpacer(large ? 10 : 5);
+
+  const main = large || small ? w : row(w, 12);
+  const primary = large || small ? main : column(main, 3);
+  text(primary, headingText(m), small ? 10 : 11, C.dim);
+  if (large || small) primary.addSpacer(3);
+  addMainMetric(primary, m, small ? 21 : large ? 30 : 25, small ? 24 : large ? 32 : 26);
+  if (large || small) primary.addSpacer(4);
+  text(primary, subtitleText(m), small ? 9 : 10, C.dim);
+
+  if (!small && !large) {
+    const side = column(main, 4);
+    if (m.platform === "codex") {
+      stat(side, "累计重置", m.total === null ? "—" : `${m.total} 次`);
+      stat(side, "平均间隔", m.average === null ? "—" : `${m.average.toFixed(1)} 天`);
+    } else {
+      stat(side, "中位间隔", m.median === null ? "—" : `${m.median.toFixed(1)} 天`, C.cyan);
+      stat(side, "平均间隔", m.average === null ? "—" : `${m.average.toFixed(1)} 天`);
+    }
+  }
+
+  if (large) {
+    w.addSpacer(10);
+    const stats = row(w);
+    stat(stats, "最近一次", formatDate(m.last));
+    stats.addSpacer();
+    if (m.platform === "codex") {
+      stat(stats, "累计重置", m.total === null ? "—" : `${m.total} 次`);
+      stats.addSpacer();
+      stat(stats, "平均间隔", m.average === null ? "—" : `${m.average.toFixed(1)} 天`);
+    } else {
+      stat(stats, "中位间隔", m.median === null ? "—" : `${m.median.toFixed(1)} 天`, C.cyan);
+      stats.addSpacer();
+      stat(stats, "统计记录", m.total === null ? "—" : `${m.total} 次`);
+    }
+    w.addSpacer(8); rule(w); w.addSpacer(8);
+    const rh = row(w);
+    text(rh, "最近记录", 11, C.dim);
+    rh.addSpacer();
+    const historyStale = m.platform === "codex" ? historyRes.issue : agRes.issue;
+    text(rh, historyStale ? "缓存记录" : "本地时间", 10, C.muted);
+    w.addSpacer(6);
+    if (!m.records.length) text(w, "暂无记录", 12, C.dim);
+    m.records.forEach((e, i) => {
+      const r = row(w, 6);
+      text(r, "•", 13, meta.accent, true);
+      text(r, formatDate(timestamp(e.announced_at)), 13, C.white, true);
+      r.addSpacer();
+      text(r, resetTypeLabel(e.reset_type), 11, C.dim);
+      if (i < m.records.length - 1) w.addSpacer(6);
+    });
+  }
+
+  w.addSpacer();
+  if (small) {
+    text(w, m.last !== null ? "上次 " + formatDate(m.last) : timeLabel(m.checkedAt), 9, C.dim);
+    w.addSpacer(3);
+    text(w, m.stale ? "缓存 · 点击查看来源" : "数据：" + meta.credit, 8, C.muted);
+  } else {
+    const foot = row(w);
+    text(foot, "数据：" + meta.credit, 9, C.muted);
+    foot.addSpacer();
+    text(foot, m.stale ? "缓存 · 非个人额度" : "公告追踪 · 非个人额度", 9, C.muted);
+  }
 }
+
 Script.setWidget(w);
-if(!config.runsInWidget) {
-  if(small) await w.presentSmall();else if(large) await w.presentLarge();else await w.presentMedium();
+if (!config.runsInWidget) {
+  if (small) await w.presentSmall(); else if (large) await w.presentLarge(); else await w.presentMedium();
 }
 Script.complete();
