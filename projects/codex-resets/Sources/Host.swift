@@ -547,6 +547,7 @@ final class ResetAppDelegate: NSObject, NSApplicationDelegate {
         }
         desktopCard.changed = { [weak self] in self?.updateReactionVisibility() }
         statusPopover.visibilityChanged = { [weak self] in self?.updateReactionVisibility() }
+        updateReactionVisibility()
         updateStatusItem()
     }
 

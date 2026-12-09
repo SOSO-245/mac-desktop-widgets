@@ -386,6 +386,7 @@ struct ReactionBadge: View {
             .focusEffectDisabled()
             .disabled(feed.sending)
             .accessibilityLabel(feed.isDemo ? "演示点赞动画，不发送真实互动" : (feed.platform == .codex ? "发送一次感谢" : "催更一次重置"))
+            .accessibilityValue(feed.count.map { $0.formatted() } ?? "读取中")
             .help(feed.isDemo ? "仅本地演示，不发送真实互动" : (feed.platform == .codex ? "点击向原网站发送一次感谢" : "点击向追踪站发送一次催更"))
 
             Spacer(minLength: 0)
