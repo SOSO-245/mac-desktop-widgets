@@ -3,6 +3,13 @@
 六款中文原生 Mac 桌面工具及桌面工具箱：家庭概览、万年历、Codex 重置、VPN 实时卡片、Nikki 实时卡片、Mac 实时监测。SwiftUI / AppKit / WidgetKit，macOS 14 及以上。
 
 
+## API 用量卡片与重置监测更新 · 2026.12.09
+
+[下载 Codex 重置 1.5.0 与 API 用量卡片 1.4.3](https://github.com/SOSO-245/mac-desktop-widgets/releases/tag/v2026.12.09-r1) · [桌面工具箱 1.2.1](https://github.com/SOSO-245/mac-desktop-widgets/releases/tag/v2026.11.05-layout)
+
+- **Codex 重置 1.5.0**：新增 Google Antigravity（反重力）全站配额重置监测与双平台切换键（`Codex` ⇄ `反重力`），支持双平台同色电纹与跨卡片冰青闪电特效、跨界面预测提醒，并优化桌面卡片长时运行内存占用。
+- **API 用量卡片 1.4.3**：新增硅基流动官网本月账单自动同步（启动及每 30 分钟按北京时间核对），包含显示桌面时固定卡片与自定义统计周期功能；本轮补齐 `updates/api-usage.xml` 签名自动更新源。
+
 ## API 用量卡片与工具箱更新 · 2026.10.30
 
 [下载 API 用量卡片 1.3.0](https://github.com/SOSO-245/mac-desktop-widgets/releases/tag/v2026.10.30-api3) · [桌面工具箱 1.0.3](https://github.com/SOSO-245/mac-desktop-widgets/releases/tag/v2026.10.30-api1)
@@ -19,7 +26,8 @@
 | --- | --- | --- | --- | --- |
 | [家庭概览](projects/home-overview) | 2.4.3 | HA 家庭状态、实时功率、水面角色和生日天气互动 | 应用＋实时卡片＋三尺寸小组件 | Apple Silicon |
 | [万年历](projects/lunar-calendar) | 1.4.9 | 农历、节假日、生日、重复日程、天气、可选 iCloud 文件夹同步；统一设置 | 应用＋实时卡片＋三尺寸小组件 | Apple Silicon / Intel |
-| [Codex 重置](projects/codex-resets) | 1.4.3 | 公共重置公告、倒计时、经过时间、源站互动；统一设置与桌面边框修复 | 应用＋实时卡片＋三尺寸小组件 | Apple Silicon / Intel |
+| [Codex 重置](projects/codex-resets) | 1.5.0 | Codex / Antigravity 双平台重置公告、预测窗口、同色电纹与跨卡片联动 | 应用＋实时卡片＋三尺寸小组件 | Apple Silicon / Intel |
+| [API 用量卡片](projects/api-usage) | 1.4.3 | OpenAI 组织费用与 Token、DeepSeek 余额、硅基流动本月账单自动同步 | 应用＋实时卡片 | Apple Silicon |
 | [VPN 实时卡片](projects/vpn-card) | 1.4.3 | FlClash / Shadowrocket 套餐、双向流量曲线、节点选择与测速；统一设置 | 可拖动桌面卡片 | Apple Silicon / Intel |
 | [Nikki 实时卡片](projects/nikki-card) | 1.3.3 | 旁路由流量、套餐、站点延迟、策略组/节点切换；统一连接与显示设置 | 实时卡片＋三尺寸小组件 | Apple Silicon / Intel |
 | [Mac 实时监测](projects/mac-vitals) | 1.3.5 | 系统功率估算、CPU、内存、温度、物理网卡网速；统一设置 | 实时卡片＋三尺寸小组件 | Apple Silicon |

@@ -1,3 +1,9 @@
+## 2026.12.09-r1 · Codex 重置 1.5.0 / API 用量卡片 1.4.3 自动更新修复
+
+- **Codex 重置 1.5.0**：新增 Google Antigravity（反重力）重置监测与双平台切换键（`Codex` ⇄ `反重力`），统一粉红 `#FF59A3` 与电光青蓝 `#2ECCFF` 视觉与跨卡片闪电特效；新增跨界面预测/计划电纹提醒与一键确认；移除每秒重建桌面卡片与浮窗 `NSHostingView.rootView` 导致的内存持续累积；补充无 `Xcode.app` 时通过 CommandLineTools `xcrun swiftc` 构建通用二进制的兼容流程。
+- **API 用量卡片 1.4.3**：补齐标准发行包 `api-usage-macos.zip` 并以 `mac-desktop-widgets-api-usage` 私钥签署发布 `updates/api-usage.xml`，恢复软件内及桌面工具箱对 1.4.3 的自动更新检测；同步补齐 `SuiteStartupBridge.swift` 源码。
+- **发布脚本与验证**：`scripts/test_all.py` 适配 `codex-resets` 隔离传输测试编译列表；`scripts/sign_selected_release.py` 增加 `codex-resets` 单品签名支持（保留原有 `mac-desktop-widgets` 公钥）。公开包通过脱敏扫描、ZIP 解压严格验签及双项目隔离单元测试（API 41 + 11 + 27 + 26 项；Codex 重置 27 + 10 + 6649 + 传输 + 9 菜单 + 12 离屏电纹）。
+
 ## 2026.10.30-api3 · API 用量卡片 1.3.0
 
 - 新增硅基流动独立网页登录，安全会话存本机钥匙串；支持手动读取官网余额及指定月份账单，保留缓存和时间。
