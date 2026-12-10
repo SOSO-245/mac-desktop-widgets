@@ -143,7 +143,7 @@ struct CalendarWeatherCard:View {
                 }
                 temperatureChart
                 Spacer(minLength:0)
-                Text(weather.note.isEmpty ? "当前天气 · PM2.5 μg/m³" : weather.reading == nil ? "点击设置区县或定位":"当前天气 · 更新延迟")
+                Text(weather.note.isEmpty ? weather.providerLabel+" · PM2.5 μg/m³" : weather.reading == nil ? "点击设置区县或定位":"当前天气 · 更新延迟")
                     .font(.system(size:7)).foregroundStyle(muted).lineLimit(1).help(weather.note)
             }.frame(maxWidth:.infinity,alignment:.leading)
         }.padding(15).frame(width:344,height:164).foregroundStyle(.white).fontDesign(.rounded)
@@ -152,7 +152,7 @@ struct CalendarWeatherCard:View {
             }
     }
     private var temperatureChart:some View {
-        let points=weather.trend?.samples(range) ?? []
+        let points=weather.provider == .metNo && weather.source != .home && range == .week ? [] : weather.trend?.samples(range) ?? []
         let low=points.map(\.temperature).min() ?? 0,high=points.map(\.temperature).max() ?? 1
         return Button {
             if weather.source == .home {settings()}
@@ -173,7 +173,7 @@ struct CalendarWeatherCard:View {
                             .interpolationMethod(.monotone).lineStyle(StrokeStyle(lineWidth:1.5,lineCap:.round)).foregroundStyle(jade)
                     }.chartXAxis(.hidden).chartYAxis(.hidden).chartYScale(domain:(low-1)...(high+1)).frame(height:34)
                 } else {
-                    Text(weather.source == .home ? "选择区县或定位查看曲线":"暂无温度曲线").font(.system(size:8)).foregroundStyle(muted).frame(maxWidth:.infinity,minHeight:34,alignment:.leading)
+                    Text(weather.source == .home ? "选择区县或定位查看曲线":weather.provider == .metNo && range == .week ? "此天气源不提供过去一周数据":"暂无温度曲线").font(.system(size:8)).foregroundStyle(muted).frame(maxWidth:.infinity,minHeight:34,alignment:.leading)
                 }
             }.contentShape(Rectangle())
         }.buttonStyle(.plain).focusEffectDisabled().accessibilityLabel("\(range.title)温度曲线，点击切换时间范围")
@@ -244,7 +244,7 @@ struct CalendarForecastPopover:View {
                 Text(weather.source == .home ? "选择区县或系统定位后查看预报":"预报暂未更新，请稍后刷新").font(.system(size:12)).foregroundStyle(muted).padding(.vertical,16)
                 Button("天气地点设置",action:settings).buttonStyle(.borderless)
             }
-            Text("Open-Meteo · 天气预报").font(.system(size:9)).foregroundStyle(muted)
+            Text(weather.providerLabel+" · 天气预报"+(weather.provider == .metNo ? " · 温度范围按预报采样汇总":"")).font(.system(size:9)).foregroundStyle(muted)
         }.padding(18).frame(width:344).foregroundStyle(.white).background(CalendarBackground()).preferredColorScheme(.dark)
     }
 }
@@ -268,6 +268,13 @@ struct CalendarWeatherSettings:View {
             }
             Text("随当前天气自动切换；低温可显示薄霜装饰，不代表霜冻预警。台风、沙尘须来源明确标识，当前来源未提供时仅可预览。尊重系统减少动态效果设置。").font(.caption).foregroundStyle(.secondary)
             Picker("来源",selection:Binding(get:{weather.source},set:weather.setSource)) {Text("家庭概览天气").tag(CalendarWeatherStore.Source.home);Text("指定区县").tag(CalendarWeatherStore.Source.city);Text("系统定位").tag(CalendarWeatherStore.Source.location)}.pickerStyle(.segmented)
+            if weather.source != .home {
+                Picker("天气服务",selection:Binding(get:{weather.provider},set:weather.setProvider)) {ForEach(CalendarWeatherProvider.allCases,id:\.rawValue) {provider in Text(provider.title).tag(provider)}}
+                if weather.provider == .metNo {
+                    Text("直接连接挪威气象局，不依赖 HA。当前天气与未来预报使用同一来源，约每小时取新数据；过去一周历史不提供。PM2.5 独立来自 Open-Meteo / CAMS。").font(.caption).foregroundStyle(.secondary)
+                    Link("天气数据：MET Norway（CC BY 4.0）",destination:URL(string:"https://api.met.no/doc/License")!)
+                }
+            }
             if weather.source == .home {
                 Text("读取本机家庭概览的室外天气、湿度和 PM2.5。请保持家庭概览运行；不需要填写家庭连接或令牌。").font(.callout).foregroundStyle(.secondary)
             } else if weather.source == .location {
@@ -282,7 +289,7 @@ struct CalendarWeatherSettings:View {
                     Button {weather.choose(city)} label:{HStack {Text(city.label);Spacer();Image(systemName:weather.city?.id==city.id ? "checkmark.circle.fill":"plus.circle")}.padding(9).contentShape(Rectangle())}.buttonStyle(.plain)
                 }}}.frame(height:160)
             }
-            Text("日期切换仅浏览日历；天气始终为所选地点当前数据。区县天气约每 15 分钟更新，家庭天气每分钟读取。").font(.caption).foregroundStyle(.secondary)
+            Text("日期切换仅浏览日历；天气始终为所选地点当前数据。Open-Meteo 约每 15 分钟更新，Met.no 遵循服务缓存时间，家庭天气每分钟读取。").font(.caption).foregroundStyle(.secondary)
             if !weather.note.isEmpty {Text(weather.note).font(.caption).foregroundStyle(.secondary)}
             HStack {Button("立即更新") {Task {await weather.refresh(force:true)}}.disabled(weather.busy);Spacer();Link("Open-Meteo · CAMS",destination:URL(string:"https://open-meteo.com/en/docs/air-quality-api")!)}
             Text("区县定位使用附近天气网格，并非街道实测；PM2.5 单位 μg/m³。动态图标：Meteocons（MIT）。").font(.caption2).foregroundStyle(.secondary)

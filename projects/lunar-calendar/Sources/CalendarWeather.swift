@@ -57,7 +57,7 @@ struct CalendarWeatherReading: Codable {
         }
     }
 }
-private final class WeatherRedirectPolicy:NSObject,URLSessionTaskDelegate {
+final class WeatherRedirectPolicy:NSObject,URLSessionTaskDelegate {
     func urlSession(_ session:URLSession,task:URLSessionTask,willPerformHTTPRedirection response:HTTPURLResponse,newRequest request:URLRequest,completionHandler:@escaping(URLRequest?)->Void) {completionHandler(nil)}
 }
 enum CalendarWeatherAPI {
@@ -83,6 +83,11 @@ enum CalendarWeatherAPI {
         let value=try JSONDecoder().decode(CalendarWeatherReading.self,from:await read(URL(string:"http://127.0.0.1:18763/v1/weather")!,local:true))
         guard let valid=value.validated() else{throw URLError(.cannotParseResponse)};return valid
     }
+    static func airQuality(_ city:WeatherCity) async throws->Double? {
+        let url=url("https://air-quality-api.open-meteo.com/v1/air-quality",[.init(name:"latitude",value:String(city.latitude)),.init(name:"longitude",value:String(city.longitude)),.init(name:"current",value:"pm2_5"),.init(name:"timeformat",value:"unixtime")])
+        guard let root=try JSONSerialization.jsonObject(with:await read(url)) as? [String:Any],let current=root["current"] as? [String:Any],let units=root["current_units"] as? [String:String],let time=current["time"] as? Double,CalendarWeatherReading.fresh(time),["μg/m³","µg/m³"].contains(units["pm2_5"] ?? "") else{return nil}
+        return CalendarWeatherReading.number(current["pm2_5"] as? Double,range:0...5000)
+    }
     static func city(_ city:WeatherCity) async throws->CalendarWeatherReading {
         guard city.valid else{throw URLError(.badURL)}
         let query=[URLQueryItem(name:"latitude",value:String(city.latitude)),.init(name:"longitude",value:String(city.longitude)),.init(name:"timeformat",value:"unixtime"),.init(name:"timezone",value:"auto"),.init(name:"forecast_days",value:"1")]
@@ -101,6 +106,7 @@ enum CalendarWeatherAPI {
 }
 @MainActor final class CalendarWeatherStore:ObservableObject {
     enum Source:String,CaseIterable {case home,city,location}
+    @Published private(set) var provider=CalendarWeatherProvider(rawValue:UserDefaults.standard.string(forKey:"calendarWeather.provider") ?? "openMeteo") ?? .openMeteo
     @Published private(set) var source:Source
     @Published private(set) var city:WeatherCity?
     @Published private(set) var reading:CalendarWeatherReading? {didSet{publishDuckWeather()}}
@@ -148,6 +154,8 @@ enum CalendarWeatherAPI {
         Task {await refresh(force:true)}
         timer=Timer.scheduledTimer(withTimeInterval:60,repeats:true) {[weak self] _ in Task {@MainActor in await self?.refresh()}}
     }
+    var providerLabel:String {source == .home ? "家庭概览":provider == .metNo ? "Met.no":"Open-Meteo"}
+    func setProvider(_ next:CalendarWeatherProvider) {guard next != provider else{return};provider=next;UserDefaults.standard.set(next.rawValue,forKey:"calendarWeather.provider");reset()}
     func setSource(_ next:Source) {
         guard next != source else{return};source=next;UserDefaults.standard.set(next.rawValue,forKey:"calendarWeather.source");reset()
     }
@@ -189,7 +197,13 @@ enum CalendarWeatherAPI {
         do {
             let result:CalendarWeatherReading
             if source == .home {result=try await CalendarWeatherAPI.home()}
-            else {
+            else if provider == .metNo {
+                async let air:Double? = try? CalendarWeatherAPI.airQuality(target!)
+                let forecast=try await MetWeatherClient.shared.forecast(target!)
+                var current=forecast.reading;current.pm25=await air
+                guard request==generation else{return}
+                trend=forecast.trend;result=current
+            } else {
                 async let current=CalendarWeatherAPI.city(target!)
                 async let series:WeatherTemperatureTrend?=try? CalendarWeatherAPI.trend(target!)
                 result=try await current
