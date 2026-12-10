@@ -192,6 +192,8 @@ private struct ToolboxPreviewTile:View {
 struct ToolboxView:View {
     @ObservedObject var model:ToolboxModel
     var body:some View {
+        TabView {
+        SoftwareLibraryView().tabItem {Label("软件管理",systemImage:"square.grid.2x2.fill")}
         HStack(spacing:0){
             VStack(alignment:.leading,spacing:14){
                 Label("桌面预览",systemImage:"rectangle.3.group").font(.title2.bold())
@@ -267,6 +269,7 @@ struct ToolboxView:View {
                     Text(model.note).font(.callout).foregroundStyle(.secondary)
                 }.padding(24).disabled(model.busy)
             }.frame(width:380)
+        }.tabItem {Label("桌面排列",systemImage:"rectangle.3.group")}
         }.frame(minWidth:850,minHeight:720).preferredColorScheme(.dark)
             .onChange(of:model.draft){_,_ in model.saveDraft()}
             .onChange(of:model.hideExcluded){_,value in UserDefaults.standard.set(value,forKey:"hideExcluded")}
@@ -275,11 +278,12 @@ struct ToolboxView:View {
 @MainActor final class ToolboxDelegate:NSObject,NSApplicationDelegate {
     let model=ToolboxModel();var window:NSWindow!;var status:NSStatusItem!
     func applicationDidFinishLaunching(_ n:Notification){
-        NSApp.setActivationPolicy(.accessory)
+        NSApp.setActivationPolicy(.regular)
         window=NSWindow(contentRect:NSRect(x:0,y:0,width:980,height:820),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false);window.title="桌面工具箱";window.isReleasedWhenClosed=false;window.minSize=NSSize(width:850,height:720);window.contentView=NSHostingView(rootView:ToolboxView(model:model));window.center();window.setFrameAutosaveName("ToolboxWindow")
         status=NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength);status.button?.image=NSImage(systemSymbolName:"square.grid.2x2",accessibilityDescription:"桌面工具箱");status.button?.target=self;status.button?.action=#selector(show)
         AppUpdater.shared.attach(to:status)
         SuiteUpdates.shared.start()
+        SuiteStartupBridge.shared.start()
         let menu=NSMenu();let app=NSMenuItem();menu.addItem(app);app.submenu=NSMenu();let quit=NSMenuItem(title:"退出桌面工具箱",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q");app.submenu?.addItem(quit);NSApp.mainMenu=menu;show()
     }
     @objc func show(){window.makeKeyAndOrderFront(nil);NSApp.activate(ignoringOtherApps:true)}

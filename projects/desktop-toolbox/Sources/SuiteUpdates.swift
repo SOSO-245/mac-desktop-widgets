@@ -41,6 +41,11 @@ final class SuiteFeed: NSObject, XMLParserDelegate {
         if name == "sparkle:shortVersionString" {version=text.trimmingCharacters(in:.whitespacesAndNewlines)}
         if name == "item" {inside=false;finished=true}
     }
+    static func newer(version:String,build:String,currentVersion:String,currentBuild:String)->Bool {
+        guard !version.isEmpty,!currentVersion.isEmpty else{return false}
+        let order=version.compare(currentVersion,options:.numeric)
+        return order == .orderedDescending || (order == .orderedSame && newer(build,than:currentBuild))
+    }
     static func newer(_ candidate:String,than current:String)->Bool {
         guard !candidate.isEmpty,!current.isEmpty else{return false}
         return candidate.compare(current,options:.numeric) == .orderedDescending
@@ -94,9 +99,13 @@ final class SuiteFeed: NSObject, XMLParserDelegate {
                 guard (response as? HTTPURLResponse)?.statusCode == 200,data.count<524288,response.url?.host == "raw.githubusercontent.com" else {throw NSError(domain:"feed",code:1)}
                 let feed=SuiteFeed();let parser=XMLParser(data:data);parser.delegate=feed;parser.shouldResolveExternalEntities=false
                 guard parser.parse(),!feed.build.isEmpty else{throw NSError(domain:"feed",code:2)}
-                let current=bundle.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? ""
-                if SuiteFeed.newer(feed.build,than:current){available.insert(product.id);statuses[product.id]="可更新 → \(feed.version)"}
-                else {available.remove(product.id);statuses[product.id]="已是最新 \(bundle.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "")"}
+                // Bundle caches Info.plist across replacements. Read the installed file afresh.
+                let raw=try Data(contentsOf:bundle.bundleURL.appendingPathComponent("Contents/Info.plist"))
+                let info=try PropertyListSerialization.propertyList(from:raw,format:nil) as? [String:Any] ?? [:]
+                let current=info["CFBundleVersion"] as? String ?? ""
+                let currentVersion=info["CFBundleShortVersionString"] as? String ?? ""
+                if SuiteFeed.newer(version:feed.version,build:feed.build,currentVersion:currentVersion,currentBuild:current){available.insert(product.id);statuses[product.id]="可更新 → \(feed.version)"}
+                else {available.remove(product.id);statuses[product.id]="已是最新 \(currentVersion)"}
             } catch {available.remove(product.id);statuses[product.id]="检查失败，可重试"}
         }
         UserDefaults.standard.set(Date(),forKey:"suiteUpdateLastCheck")
@@ -142,7 +151,10 @@ final class SuiteFeed: NSObject, XMLParserDelegate {
     }
     private func finishActive(error:Error?){
         if let product=active,let bundle=product.installed {
-            statuses[product.id]=error == nil ? "流程结束，重新检查可核验版本":"更新未完成，可重试"
+            let noUpdate=(error as NSError?).map{$0.domain == SUSparkleErrorDomain && $0.code == 1001} ?? false
+            statuses[product.id]=(error == nil || noUpdate) ? "流程结束，重新检查可核验版本":"更新未完成，可重试"
+            if noUpdate {available.remove(product.id);statuses[product.id]="安装器未发现可安装更新，请重新检查版本"}
+            else if let error=error as NSError? {statuses[product.id]="更新未完成（\(error.domain) \(error.code)）"}
             if wasRunning,NSRunningApplication.runningApplications(withBundleIdentifier:product.id).isEmpty {NSWorkspace.shared.open(bundle.bundleURL)}
         }
         updater=nil;driver=nil;active=nil
