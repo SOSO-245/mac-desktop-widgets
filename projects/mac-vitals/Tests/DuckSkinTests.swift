@@ -7,9 +7,16 @@ import SwiftUI
   let now=Date(timeIntervalSince1970:1_790_000_000)
   func date(_ month:Int)->Date {var c=Calendar(identifier:.gregorian);c.timeZone=TimeZone(secondsFromGMT:0)!;return c.date(from:DateComponents(year:2026,month:month,day:15,hour:12))!}
   var weather=DuckWeather()
-  for (month,style) in [(3,DuckWeather.Appearance.spring),(5,.spring),(6,.summer),(8,.summer),(9,.original),(11,.original),(12,.winter),(2,.winter)] {
+  for (month,style) in [(3,DuckWeather.Appearance.spring),(5,.spring),(6,.summer),(8,.summer),(9,.original),(11,.winter),(12,.winter),(2,.winter)] {
    check(weather.appearance(at:date(month),timezone:"UTC")==style,"season \(month)")
   }
+  var localCalendar = Calendar(identifier: .gregorian)
+  localCalendar.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+  let november = localCalendar.date(from: DateComponents(year: 2026, month: 11, day: 1))!
+  check(weather.appearance(at: november - 1, timezone: "Asia/Shanghai") == .original, "October ends in original outfit")
+  check(weather.appearance(at: november, timezone: "Asia/Shanghai") == .winter, "winter outfit begins in November")
+  let today = localCalendar.date(from: DateComponents(year: 2026, month: 11, day: 21))!
+  check(weather.appearance(at: today, timezone: "Asia/Shanghai") == .winter, "November 21 uses winter outfit")
   weather.observe("rainy",at:now,now:now)
   check(weather.appearance(at:now,timezone:"UTC") == .rain,"rain overrides season")
   weather.observe("cloudy",at:now+60,now:now+60)
