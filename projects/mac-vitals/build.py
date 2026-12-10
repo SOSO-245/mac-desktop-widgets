@@ -32,7 +32,7 @@ def main():
     info = dict(CFBundleDevelopmentRegion='zh_CN', CFBundleName=NAME,
                 CFBundleDisplayName=NAME, CFBundleExecutable='MacVitals',
                 CFBundleIdentifier=BUNDLE, CFBundlePackageType='APPL',
-                CFBundleShortVersionString='1.3.6',
+                CFBundleShortVersionString='1.3.7',
                 CFBundleVersion=datetime.datetime.now().strftime('%Y%m%d%H%M%S'),
                 LSMinimumSystemVersion='14.0', LSUIElement=True,
                 NSHighResolutionCapable=True, NSPrincipalClass='NSApplication',
@@ -49,11 +49,13 @@ def main():
     run('codesign', '--force', '--sign', '-', resources / 'macmon')
     (app / 'Contents/Info.plist').write_bytes(plistlib.dumps(info))
     sdk = subprocess.check_output(['xcrun', '--sdk', 'macosx', '--show-sdk-path'], text=True).strip()
+    modcache = stage / 'ModuleCache'
+    modcache.mkdir(parents=True, exist_ok=True)
     sources = sorted((ROOT / 'Sources').glob('*.swift'))
     binaries = []
     for arch in ('arm64',):
         binary = stage / ('MacVitals-' + arch)
-        run('xcrun', 'swiftc', '-swift-version', '5', '-O', '-parse-as-library',
+        run('xcrun', 'swiftc', '-module-cache-path', modcache, '-swift-version', '5', '-O', '-parse-as-library',
             '-target', arch + '-apple-macosx14.0', '-sdk', sdk,
             *sources, *updater_build.compile_flags(ROOT), '-o', binary)
         binaries.append(binary)

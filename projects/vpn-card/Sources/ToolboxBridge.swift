@@ -14,6 +14,7 @@ import SwiftUI
     }}
     var size:String{UserDefaults.standard.string(forKey:id=="local.homeatlas.FlClashMonitor" || id=="local.homeatlas.NikkiMonitor" || id=="local.homeatlas.MacVitals" ? "cardSize":"desktopCard.size") ?? "medium"}
     func start(show:@escaping(Bool)->Void,size:@escaping(String)->Void,smallWidth:(()->Double)?=nil) {
+        SuiteStartupBridge.shared.start()
         showAction=show;sizeAction=size;smallWidthAction=smallWidth;guard timer==nil else{return}
         DistributedNotificationCenter.default().addObserver(self,selector:#selector(receive(_:)),name:Self.command,object:nil)
         tokens.append(NotificationCenter.default.addObserver(forName:NSWindow.didMoveNotification,object:nil,queue:.main) {[weak self] n in
