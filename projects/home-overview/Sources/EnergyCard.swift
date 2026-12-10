@@ -121,7 +121,7 @@ struct EnergyCard: View {
         let color=meter == .home ? homePowerColor:controlPowerColor
         let value=snapshot.meterPower(meter,now:now).map{String(format:"%.1f W",$0)} ?? "不可用"
         if compact {
-            VStack(alignment:meter == .home ? .leading:.trailing,spacing:2) {
+            VStack(alignment:meter == .control ? .leading:.trailing,spacing:2) {
                 HStack(spacing:3) {
                     Circle().fill(color).frame(width:4,height:4)
                     Text(meter == .home ? "住宅":"中控室").foregroundStyle(ice.opacity(0.65))
@@ -137,7 +137,7 @@ struct EnergyCard: View {
         }
     }
     private var meterBars:some View {
-        let share=snapshot.meterShare(.home,now:now)
+        let share=snapshot.meterShare(.control,now:now)
         let home=snapshot.meterPower(.home,now:now)
         let control=snapshot.meterPower(.control,now:now)
         return VStack(alignment:.leading,spacing:5) {
@@ -146,17 +146,17 @@ struct EnergyCard: View {
                     if waterTheme == "native" {
                         GeometryReader { p in
                             HStack(spacing:2) {
-                                Capsule().fill(homePowerColor).frame(width:max(0,(p.size.width-2)*share))
-                                Capsule().fill(controlPowerColor).frame(width:max(0,(p.size.width-2)*(1-share)))
+                                Capsule().fill(controlPowerColor).frame(width:max(0,(p.size.width-2)*share))
+                                Capsule().fill(homePowerColor).frame(width:max(0,(p.size.width-2)*(1-share)))
                             }.frame(height:7).frame(maxHeight:.infinity,alignment:.bottom)
                         }
-                    } else { PowerWater(share:share,character:waterTheme,animated:animatePower && !reduceMotion,interactive:interactiveWater,weather:snapshot.duckWeather,timezone:snapshot.timezone) }
+                    } else { PowerWater(share:share,controlOnLeft:true,character:waterTheme,animated:animatePower && !reduceMotion,interactive:interactiveWater,weather:snapshot.duckWeather,timezone:snapshot.timezone) }
                 } else {
                     VStack { Spacer(); Capsule().fill(.white.opacity(0.08)).frame(height:5) }
                 }
             }.frame(height:size == .medium ? 40:37).anchorPreference(key:WaterSurfaceAnchor.self,value:.bounds){$0}
-            HStack(spacing:compact ? 4:12) {meterLegend(.home);Spacer(minLength:0);meterLegend(.control)}
-        }.help(waterTheme == "native" ? "两户当前功率占比":"两户当前功率占比；角色标记住宅占比，右侧为中控室")
+            HStack(spacing:compact ? 4:12) {meterLegend(.control);Spacer(minLength:0);meterLegend(.home)}
+        }.help(waterTheme == "native" ? "两户当前功率占比":"两户当前功率占比；角色标记中控室占比；下方左侧为中控室、右侧为住宅")
     }
     var smallContent: some View {
         VStack(alignment:.leading,spacing:0) {

@@ -45,6 +45,7 @@ struct DuckMotion {
 struct WaterDuck:View {
  let share:Double
  let time:Double
+ var controlOnLeft=false
  var character="duck"
  var birthday=false
  var style:DuckWeather.Appearance = .original
@@ -73,12 +74,10 @@ struct WaterDuck:View {
     water.clip(to:Path(roundedRect:CGRect(x:0,y:14,width:w,height:h-14),cornerRadius:5))
     // A single continuous water surface; the duck marks the metered share.
     let middle=max(0.09,min(0.91,share))
-    let gradient=Gradient(stops:[
-      .init(color:Color(red:0.65,green:0.34,blue:1),location:0),
-      .init(color:Color(red:0.56,green:0.36,blue:0.98),location:middle-0.08),
-      .init(color:Color(red:0.39,green:0.44,blue:0.97),location:middle),
-      .init(color:Color(red:0.26,green:0.60,blue:1),location:middle+0.08),
-      .init(color:Color(red:0.20,green:0.76,blue:1),location:1)])
+    let palette:[Color]=[Color(red:0.65,green:0.34,blue:1),Color(red:0.56,green:0.36,blue:0.98),Color(red:0.39,green:0.44,blue:0.97),Color(red:0.26,green:0.60,blue:1),Color(red:0.20,green:0.76,blue:1)]
+    let colors=controlOnLeft ? Array(palette.reversed()):palette
+    let locations:[Double]=[0,middle-0.08,middle,middle+0.08,1]
+    let gradient=Gradient(stops:zip(colors,locations).map{Gradient.Stop(color:$0.0,location:$0.1)})
     water.opacity=[0.22,0.32,0.62][layer]
     water.fill(fill,with:.linearGradient(gradient,startPoint:CGPoint(x:0,y:0),endPoint:CGPoint(x:w,y:0)))
     water.stroke(wave,with:.color(.white.opacity(layer==2 ? 0.45:0.15)),lineWidth:0.55)
@@ -155,6 +154,7 @@ struct WaterDuck:View {
 /// Animations are local presentation only; taps do not change the measured ratio.
 struct PowerWater:View {
  let share:Double
+ var controlOnLeft=false
  var character="duck"
  var animated=false
  var interactive=false
@@ -167,8 +167,8 @@ struct PowerWater:View {
  @State private var shockAt=Date.distantPast
  @State private var waterScreen=CGRect.zero
  @Environment(\.accessibilityReduceMotion) private var reduceMotion
- init(share:Double,character:String="duck",animated:Bool=false,interactive:Bool=false,weather:DuckWeather?=nil,timezone:String="Asia/Shanghai") {
-  self.share=share;self.character=character;self.animated=animated;self.interactive=interactive;self.weather=weather;self.timezone=timezone
+ init(share:Double,controlOnLeft:Bool=false,character:String="duck",animated:Bool=false,interactive:Bool=false,weather:DuckWeather?=nil,timezone:String="Asia/Shanghai") {
+  self.share=share;self.controlOnLeft=controlOnLeft;self.character=character;self.animated=animated;self.interactive=interactive;self.weather=weather;self.timezone=timezone
   var initial=DuckProgressMotion();initial.reset(to:share,at:ProcessInfo.processInfo.systemUptime)
   _progress=State(initialValue:initial)
  }
@@ -187,7 +187,7 @@ struct PowerWater:View {
    TimelineView(.animation(minimumInterval:1.0/24,paused:!animated || reduceMotion)) { timeline in
     let now=timeline.date,appearance=style(now),t=now.timeIntervalSinceReferenceDate
     let current=animated && !reduceMotion ? progress.value(at:ProcessInfo.processInfo.systemUptime):share
-    WaterDuck(share:current,time:animated && !reduceMotion ? t:0,character:character,birthday:interactive && BirthdayBadgeSignal.current(at:now),style:appearance,
+    WaterDuck(share:current,time:animated && !reduceMotion ? t:0,controlOnLeft:controlOnLeft,character:character,birthday:interactive && BirthdayBadgeSignal.current(at:now),style:appearance,
       pose:appearance == .football || !animated || reduceMotion ? nil:motion.pose(at:t,share:current),
       snow:appearance == .snow ? (interactive ? min(1,max(0,now.timeIntervalSince(snowSince)/90)):0.8):0,
       shock:!reduceMotion && appearance != .football && DuckMotion.shockVisible(age:now.timeIntervalSince(shockAt)),
