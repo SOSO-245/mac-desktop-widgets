@@ -3,6 +3,13 @@
 六款中文原生 Mac 桌面工具及桌面工具箱：家庭概览、万年历、Codex 重置、VPN 实时卡片、Nikki 实时卡片、Mac 实时监测。SwiftUI / AppKit / WidgetKit，macOS 14 及以上。
 
 
+## 全套一致性更新与工具箱 1.2.2 · 2026.12.10
+
+[下载本次增量包（v2026.12.10-r1）](https://github.com/SOSO-245/mac-desktop-widgets/releases/tag/v2026.12.10-r1) · [下载 Codex 重置 1.5.4](https://github.com/SOSO-245/mac-desktop-widgets/releases/tag/v2026.12.09-r4) · [下载 API 用量卡片 1.4.3](https://github.com/SOSO-245/mac-desktop-widgets/releases/tag/v2026.12.09-r1)
+
+- **桌面工具箱 1.2.2**：正式上线「软件管理」与统一开机启动管理、按语义化版本优先的跨软件自动更新检查与 `arm64`/`x86_64` 通用二进制构建。
+- **全套件协同对齐**：万年历 `1.5.2`、Nikki 实时卡片 `1.4.4`、FlClash 实时卡片 `1.4.8`、Mac 实时监测 `1.3.7` 统一补齐开机启动桥接与无 Xcode Command Line Tools 编译支持；家庭概览同步 `2.4.7` 脱敏冬装源码。
+
 ## API 用量卡片与重置监测更新 · 2026.12.09
 
 [下载 Codex 重置 1.5.1](https://github.com/SOSO-245/mac-desktop-widgets/releases/tag/v2026.12.09-r2) · [下载 API 用量卡片 1.4.3](https://github.com/SOSO-245/mac-desktop-widgets/releases/tag/v2026.12.09-r1) · [桌面工具箱 1.2.1](https://github.com/SOSO-245/mac-desktop-widgets/releases/tag/v2026.11.05-layout)
@@ -24,13 +31,14 @@
 
 | 项目 | 版本 | 主要功能 | 形式 | 发布架构 |
 | --- | --- | --- | --- | --- |
-| [家庭概览](projects/home-overview) | 2.4.3 | HA 家庭状态、实时功率、水面角色和生日天气互动 | 应用＋实时卡片＋三尺寸小组件 | Apple Silicon |
-| [万年历](projects/lunar-calendar) | 1.4.9 | 农历、节假日、生日、重复日程、天气、可选 iCloud 文件夹同步；统一设置 | 应用＋实时卡片＋三尺寸小组件 | Apple Silicon / Intel |
-| [Codex 重置](projects/codex-resets) | 1.5.1 | Codex / Antigravity 双平台重置公告、全预告状态栏变色倒计时、同色电纹与联动 | 应用＋实时卡片＋三尺寸小组件 | Apple Silicon / Intel |
+| [家庭概览](projects/home-overview) | 2.4.7 | HA 家庭状态、实时功率、水面角色、11 月冬装和生日天气互动 | 应用＋实时卡片＋三尺寸小组件 | Apple Silicon |
+| [万年历](projects/lunar-calendar) | 1.5.2 | 农历、节假日、生日、重复日程、天气、iCloud 文件夹同步；统一开机启动与设置 | 应用＋实时卡片＋三尺寸小组件 | Apple Silicon / Intel |
+| [Codex 重置](projects/codex-resets) | 1.5.4 | Codex / Antigravity 双平台重置公告、全预告状态栏变色倒计时、同色电纹与联动（含手机版 1.2.3） | 应用＋实时卡片＋三尺寸小组件 | Apple Silicon / Intel |
 | [API 用量卡片](projects/api-usage) | 1.4.3 | OpenAI 组织费用与 Token、DeepSeek 余额、硅基流动本月账单自动同步 | 应用＋实时卡片 | Apple Silicon |
-| [VPN 实时卡片](projects/vpn-card) | 1.4.3 | FlClash / Shadowrocket 套餐、双向流量曲线、节点选择与测速；统一设置 | 可拖动桌面卡片 | Apple Silicon / Intel |
-| [Nikki 实时卡片](projects/nikki-card) | 1.3.3 | 旁路由流量、套餐、站点延迟、策略组/节点切换；统一连接与显示设置 | 实时卡片＋三尺寸小组件 | Apple Silicon / Intel |
-| [Mac 实时监测](projects/mac-vitals) | 1.3.5 | 系统功率估算、CPU、内存、温度、物理网卡网速；统一设置 | 实时卡片＋三尺寸小组件 | Apple Silicon |
+| [VPN 实时卡片](projects/vpn-card) | 1.4.8 | FlClash / Shadowrocket 套餐、双向流量曲线、节点选择与测速；统一开机启动与设置 | 可拖动桌面卡片 | Apple Silicon / Intel |
+| [Nikki 实时卡片](projects/nikki-card) | 1.4.4 | 旁路由流量、套餐、站点延迟、策略组/节点切换；统一开机启动、连接与显示设置 | 实时卡片＋三尺寸小组件 | Apple Silicon / Intel |
+| [Mac 实时监测](projects/mac-vitals) | 1.3.7 | 系统功率估算、CPU、内存、温度、物理网卡网速、小鸭冬装与统一开机启动 | 实时卡片＋三尺寸小组件 | Apple Silicon |
+| [桌面工具箱](projects/desktop-toolbox) | 1.2.2 | 软件管理、统一开机启动、全套软件跨应用更新检查、自动排列与统一外观 | 独立工具箱应用 | Apple Silicon / Intel |
 
 家庭概览已按作者授权重新公开，仅发布脱敏源码和通用安装包，旧私人历史仍保留私有。合集包含六款工具与桌面工具箱。
 
