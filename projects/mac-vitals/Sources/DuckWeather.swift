@@ -31,12 +31,12 @@ struct DuckWeather: Codable, Equatable {
             if Self.snow.contains(condition) { return .snow }
             if Self.rain.contains(condition) { return .rain }
         }
-        // Calendar seasons use the configured weather time zone and northern-hemisphere months.
+        // Seasonal outfits use local calendar months, with winter clothing from November.
         var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(identifier: timezone) ?? .current
         switch cal.component(.month, from: now) {
         case 3...5: return .spring
         case 6...8: return .summer
-        case 12,1,2: return .winter
+        case 11,12,1,2: return .winter
         default: return .original
         }
     }
