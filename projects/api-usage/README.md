@@ -1,4 +1,4 @@
-# API 用量卡片 1.5.2
+# API 用量卡片 1.5.4
 
 在 Mac 桌面查看 OpenAI 本期费用、Gemini 赠金与预付余额、DeepSeek 余额和硅基流动账单。底部用紫色和橙色并列展示 OpenAI 与 Gemini 的 Token 用量。每个平台都可以单独配置。
 
@@ -7,50 +7,41 @@
   <img src="Assets/Previews/debit-sample.png" width="344" alt="模拟数据，赠金归零后，红色负数表示已动用的预付款">
 </p>
 
-上图均为模拟数据。**Gemini 金额需要自行核对和更新。Google 授权只用于 Token 柱状图。** 卡片不会拦截模型请求，也不会在赠金耗尽时自动停用 API。
+上图均为模拟数据。**Google Cloud Monitoring 提供项目用量。卡片根据用量和你确认的起始余额估算剩余金额。** 结算以 AI Studio 账单为准。卡片不会发起付费模型调用或拦截 API 请求。
 
-## 安装与入口
+## 安装
 
-适用于 Apple 芯片 Mac 和 macOS 14 及以上版本。到 [Releases](https://github.com/SOSO-245/mac-desktop-widgets/releases) 下载标有 API 用量卡片 1.5.2 的 `api-usage-macos.zip`，解压后将应用拖入「应用程序」并打开。首次启动说明见[仓库安装指南](../../README.md#安装)。
+适用于 Apple 芯片 Mac 和 macOS 14 及以上版本。[下载 1.5.4](https://github.com/SOSO-245/mac-desktop-widgets/releases/download/v2026.12.16-api2/api-usage-macos.zip)，退出旧版后解压并替换应用。首次启动见[仓库安装指南](../../README.md#安装)。应用采用本地签名，未经 Apple 公证。
 
-右键点击菜单栏图标，选择「设置与 API 连接…」。点击桌面卡片的 Gemini 金额也能打开对应设置。小号卡片和菜单栏可在「菜单栏 / 小号卡片指标」中选择「Gemini 赠金 / 预付」。桌面卡片由应用直接显示，退出应用后停止刷新。
+右键菜单栏图标选择「设置与 API 连接…」，也可以直接点击桌面上的 Gemini 金额。桌面卡片随应用运行，退出后停止刷新。
 
-## 查看 Gemini 赠金与预付款
+## 首次连接 Google
 
-1. 打开 [AI Studio 账单](https://aistudio.google.com/billing)，确认结算账户和预付费方案。分别核对「符合条件的 GCP 赠金」和「预付余额」。多个项目可能共用一个结算账户。
-2. 在「Google Gemini · AI Studio」里为每笔金额选择官网原币种，单独输入或点「粘贴金额」，再分别点「保存赠金」「保存预付」。未查到赠金时请留空，只有确认用尽时才填 0。
-3. 只录入预付余额时，卡片主数字显示预付。录入赠金后，主数字优先显示赠金，下方另列预付余额。鼠标悬停可查看两笔金额各自的更新时间。消费、充值、退款或切换结算账户后，请重新核对两笔金额。
+1. 在 [AI Studio 项目页](https://aistudio.google.com/projects) 核对项目 ID。打开[账单](https://aistudio.google.com/billing)，核对结算账号、符合条件的 GCP 赠金和预付余额。多个项目可能共用一个结算账号。
+2. 在「Google Gemini · AI Studio → 手动校准余额」选择日元或美元，填写同一时点的两笔金额，点「同时校准」。仅确认赠金耗尽时才填 0。只看手动余额可以跳过接下来的授权步骤。
+3. 确认目标项目已启用 [Cloud Monitoring API](https://console.cloud.google.com/apis/library/monitoring.googleapis.com)，再从下表选择一种连接方式。两种方式仅请求 `monitoring.read`，无需提供生成用的 Gemini API Key。
+4. 点「立即同步」并检查「用量最后同步」。之后每 5 分钟刷新一次。用量图提供 24 小时和 7 天两个窗口，按 UTC 对齐。悬停可查看具体计数，横线表示尚无统计。
 
-### 红色负数怎么看
+| 连接方式 | 操作 |
+| --- | --- |
+| 专用服务账号 | 仅在目标项目授予 [Monitoring Viewer](https://docs.cloud.google.com/monitoring/access-control)。点「导入服务账号 JSON…」，项目 ID 留空时采用文件内的项目。卡片先验证只读连接，再保存到本机钥匙串。重启验证通过后请移除临时私钥文件。不要上传、转发或提交该 JSON。 |
+| 桌面 OAuth | 填写目标项目 ID 或项目号，点「OAuth 授权…」，选择自己的 [Google Auth Platform 桌面客户端](https://console.cloud.google.com/auth/clients) JSON，在系统浏览器确认。处于外部测试模式时，刷新令牌[通常 7 天后过期](https://developers.google.com/identity/protocols/oauth2#expiration)。 |
 
-[Google 的计费规则](https://ai.google.dev/gemini-api/docs/billing#cloud-credits-prepay)要求预付账户有正余额，符合条件的 GCP 赠金才会优先抵扣。卡片用**预付基准**标记随后动用了多少预付款。
+「断开连接」会移除本机的授权和当前趋势，保留校准金额。换项目时请再次确认结算账号。撤销云端权限需要另行管理服务账号密钥或 [Google 账号连接](https://myaccount.google.com/connections)。
 
-- 首次从本地导入文件同时读到完整、同币种的赠金和正数预付余额时，卡片自动记下该笔预付余额。分开手动录入时，核实后点「以当前预付为新基准」。后续读数不会自动抬高基准，充值或切换账户后可重新设定。
-- 当赠金为 0、预付余额低于基准，且三者币种一致时，卡片用红色负数显示相对基准减少的金额。差额最多计到基准全额。下方仍显示最近录入的预付余额。
-- 模拟示例中，基准为 JP¥3,200，赠金用尽后预付还剩 JP¥3,000，主数字显示 **−JP¥200**，表示预付余额减少了 200 日元。实际扣费原因请查看官网交易记录。
+## 如何看余额
 
-**提醒范围**　日元赠金大于 0 且不超过 JP¥1,000 时，卡片提示「赠金不足」。另外还会根据读数提示「赠金已用尽」「预付已用尽」或「已动用预付」。这些提示只随本地读数变化。官网入账和本地更新都有延迟，提醒无法保证在首次扣减预付款前出现。需要控制开支时，请提前核对官网并预留余量。[AI Studio 月度支出上限](https://ai.google.dev/gemini-api/docs/billing#project-spend-caps)也可能延迟生效。
+有正数预付余额时，符合条件的赠金按 [Google 抵扣规则](https://ai.google.dev/gemini-api/docs/billing#cloud-credits-prepay) 优先消耗。卡片先显示赠金，副行保留预付余额。赠金归零后，红色负数表示相对预付基准的净减少额。比如基准为 JP¥3,200，现余 JP¥3,000，主数字显示 **−JP¥200**。这表示已经使用 200 日元预付款。
 
-### 可选的日元批量录入
+- 首次同时校准时使用正的预付余额作为基准。充值后可勾选「充值后将本次预付余额设为新基准」。遇到退款、赠金到期或其他项目共享账单的情况，请重新校准。
+- 根据 [GenerateContent 监测数据](https://docs.cloud.google.com/monitoring/api/metrics_gcp_d_h#generativelanguage) 和[模型标准价格](https://ai.google.dev/gemini-api/docs/pricing)估算输入、文本、图像等费用。「估算规则和汇率」可调整日元换算。缓存、长上下文、批量调用、搜索工具、税费等可能造成差异。
+- 近期数据按小时与模型重算。重复配额不会叠加，迟报的数据可补入。超过 30 天的缺口需重新校准。只有免费档输入的时段不估扣余额，缺少价格或用量不完整时请查看设置提示。
+- 在 AI Studio 网页生成内容时，请结合[当前会话的付费密钥选择](https://ai.google.dev/gemini-api/docs/billing#is-AI-Studio-free)和[项目用量页](https://aistudio.google.com/usage)判断是否计入项目。对话页显示的上下文 Token 不能直接当作账单。
+- 日元赠金剩余不超过 JP¥1,000、赠金用尽或预付开始减少时有提示。监测和结算都可能延迟，提醒不能阻止扣费。
 
-源码目录提供独立的 [导入官网余额.py](导入官网余额.py)。它将两笔已核实的日元金额和提交时间写入本机文件，一次运行只写一次。**公开安装包不含 Codex 定时任务，也不会每 15 分钟登录 Google 查账。** 普通用户可以直接使用上面的手动录入方式。
+## 可选的本机日元导入
 
-- 在脚本所在目录执行 `python3 导入官网余额.py --help` 查看参数。`--grant-jpy` 填符合条件的 GCP 赠金，`--prepaid-jpy` 填预付余额。两项都必填，只接受非负日元数字，去掉单位与千位逗号。
-- 应用启动、手动刷新和运行期间约每分钟检查一次本地文件，仅接收比两笔现有记录都新的完整读数。提交时请核对结算账户，文件不包含账户信息，卡片无法自动识别换户。
-- 脚本不访问网页。设置中的「官网读取」指由这份文件导入的金额，时间为写入时间。超过 35 分钟的文件读数在卡片时间栏显示「待核对」。选用其他币种时，请用设置里的手动录入。
-
-## 连接 Gemini 的橙色柱状图
-
-只看余额可以跳过本节。用量按 Google Cloud 项目统计，同一项目的多个 API Key 可能合并计数。
-
-1. 在 [AI Studio 项目页](https://aistudio.google.com/projects) 确认目标项目的 ID 或项目号，检查 [Cloud Monitoring API](https://console.cloud.google.com/apis/library/monitoring.googleapis.com) 已启用，登录账号有 [Monitoring Viewer 等只读权限](https://docs.cloud.google.com/monitoring/access-control)。
-2. 从 [Google Auth Platform](https://console.cloud.google.com/auth/clients) 下载自己创建的「桌面应用」OAuth 客户端 JSON。请勿选择服务账号私钥或填写 Gemini API Key。外部应用处于 Testing 模式时，先将登录账号加入测试用户列表，刷新令牌[通常 7 天后过期](https://developers.google.com/identity/protocols/oauth2#expiration)，届时需要重新授权。
-3. 在卡片设置的「Token 趋势」填入项目 ID 或项目号，点「选择 JSON 并授权…」，在系统浏览器确认只读权限 `monitoring.read`。返回设置查看「用量最后同步」。自动同步间隔至少约 5 分钟，也可点「立即同步」。
-4. 「断开连接」会删除本机的 Google 用量授权和趋势，保留赠金、预付余额与基准。需要撤销云端授权时，前往 [Google 账号连接管理](https://myaccount.google.com/connections)。
-
-**读图**　紫色为 OpenAI，橙色为 Gemini，共用纵轴。点击「24小时 / 7天」可切换按小时或按天的统计，按 UTC 对齐并包含当前时段。切换只读缓存。悬停查看具体值，「无统计」表示该时段缺少读数。出现感叹号时，请在设置中查看同步状态。
-
-Gemini 取自 [Cloud Monitoring 的 GenerateContent 指标](https://docs.cloud.google.com/monitoring/api/metrics_gcp_d_h#generativelanguage)，合计分档输入配额使用量和输出 Token。相同模型、时段及其他维度下多条配额限制取最大值，计数不一致或只收到输入、输出其中一项时会提示。图表仅反映项目已上报的用量，无法据此计算账单或余额。
+[导入官网余额.py](导入官网余额.py) 只将两笔已经核实的日元金额与时间写到本机。运行 `python3 导入官网余额.py --help` 查看参数。脚本无需登录，也不读取网页或凭据。卡片启动、手动刷新及运行期间每分钟检查一次文件，仅接受更新且完整的记录。导入后会从该时点重新估算。
 
 ## 其他平台
 
@@ -64,13 +55,13 @@ Gemini 取自 [Cloud Monitoring 的 GenerateContent 指标](https://docs.cloud.g
 
 应用不会发起付费模型调用，也不会读取 ChatGPT 或 Codex 的订阅和会话。凭据保存在本机钥匙串，费用、余额和用量缓存留在本机。详情见[数据与权限](../../docs/PRIVACY.md)。
 
-在本目录运行 `python3 test.py` 执行隔离测试，运行 `python3 build.py` 构建应用与 ZIP。余额逻辑见 [GeminiStore.swift](Sources/GeminiStore.swift)，用量读取见 [GoogleMonitoring.swift](Sources/GoogleMonitoring.swift)，双色图见 [UsageBars.swift](Sources/UsageBars.swift)。
+在本目录运行 `python3 test.py` 执行隔离测试，运行 `python3 build.py` 构建应用与 ZIP。估算逻辑见 [GeminiEstimate.swift](Sources/GeminiEstimate.swift)，余额和缓存见 [GeminiStore.swift](Sources/GeminiStore.swift)，用量读取见 [GoogleMonitoring.swift](Sources/GoogleMonitoring.swift)，双色图见 [UsageBars.swift](Sources/UsageBars.swift)。
 
 设计参考 [CodexBar](https://github.com/steipete/CodexBar/blob/main/docs/openai.md) 的数据分层和 [OpenUsage](https://github.com/janekbaraniewski/openusage) 的余额能力边界。硅基流动接口变更见[官方更新记录](https://docs.siliconflow.cn/docs/release-notes/overview)。
 
 ---
 
-以下为历史版本记录。当前功能与配置请以上方 1.5.2 说明为准。
+以下为历史版本记录。当前功能与配置请以上方 1.5.4 说明为准。
 
 ## 1.0.0 交付状态（2026-10-30）
 - 已生成 Apple Silicon / macOS 14+ 应用和 ZIP；本机启动、设置窗口和中/大号切换已验证。

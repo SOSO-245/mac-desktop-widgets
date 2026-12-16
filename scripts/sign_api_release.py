@@ -83,7 +83,7 @@ def main():
     ET.SubElement(item, 'title').text = info['CFBundleShortVersionString']
     for name, value in [('version', info['CFBundleVersion']), ('shortVersionString', info['CFBundleShortVersionString']), ('minimumSystemVersion', '14.0')]:
         ET.SubElement(item, '{' + SPARKLE + '}' + name).text = value
-    ET.SubElement(item, 'description').text = '新增硅基流动官网本月账单自动同步（启动及每 30 分钟按北京时间核对）；包含显示桌面时固定卡片及自定义统计周期功能。保留原连接、钥匙串会话与桌面位置。应用仍未经过 Apple 公证。'
+    ET.SubElement(item, 'description').text = '支持 Google 只读服务账号，每 5 分钟同步项目用量。修复 Gemini 计数同步失败，按模型估算赠金与预付款，保留手动校准和红色负数提醒。金额以官网为准。应用未经 Apple 公证。'
     ET.SubElement(item, 'enclosure', {'url': f'{REPO}/releases/download/{args.tag}/{archive.name}', 'length': str(archive.stat().st_size), 'type': 'application/octet-stream', '{' + SPARKLE + '}edSignature': signature})
     output = ROOT / 'updates'; output.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.signed-api-', dir=output) as temp:

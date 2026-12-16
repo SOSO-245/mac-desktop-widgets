@@ -5,7 +5,13 @@ struct GoogleConnection: Codable {
     static let account = "google.monitoring.oauth.v1"
     let id: UUID
     let project: String
-    let credential: GoogleCredential
+    let credential: GoogleCredential?
+    var service: GoogleServiceAccount? = nil
+    func accessToken() async throws -> String {
+        if let service { return try await service.accessToken() }
+        guard let credential else { throw APIProblem(message:"请重新连接 Google 监测账号") }
+        return try await GoogleOAuth.accessToken(for:credential)
+    }
 }
 
 struct GeminiCache: Codable {
@@ -13,6 +19,8 @@ struct GeminiCache: Codable {
     var grant: Record<GeminiBalance>?
     var lastStudioRead: Date?
     var prepaidReference: GeminiBalance?
+    var ledger: GeminiLedger?
+    var yenPerDollar: Decimal?
     var trend: Record<GoogleTrend>?
     var connectionID: UUID?
     var project: String?
@@ -27,7 +35,7 @@ struct GeminiCache: Codable {
     }
 
     var prepaidDecrease: GeminiBalance? {
-        guard let g = grant?.value, g.amount == 0, let p = balance?.value,
+        guard let g = shownGrant, g.amount == 0, let p = shownPrepay,
               let ref = prepaidReference, ref.currency == p.currency, p.currency == g.currency,
               ref.amount > 0, p.amount < ref.amount else { return nil }
         // Capped at the full deposit if a delayed charge made the wallet negative.
@@ -56,6 +64,8 @@ struct GeminiCache: Codable {
         balance = Record(value: p, date: date, period: "studio")
         captureReference()
         lastStudioRead = date
+        ledger = nil
+        if let project { bindEstimate(project:project) }
         return true
     }
 
@@ -63,6 +73,7 @@ struct GeminiCache: Codable {
         if connectionID != connection?.id || project != connection?.project { trend = nil }
         connectionID = connection?.id
         project = connection?.project
+        if let project { bindEstimate(project:project) }
         // Both billing account readings are independent of project-level monitoring.
     }
 
@@ -101,25 +112,42 @@ struct GeminiCache: Codable {
         onChange?()
     }
     var geminiBalanceText: String {
-        gemini.balance?.value.displayText ?? "—"
+        if gemini.localEstimate != nil { return gemini.shownPrepay?.shortEstimate ?? "—" }
+        return gemini.balance?.value.displayText ?? "—"
     }
 
-    var geminiTitle: String { gemini.grant == nil ? "预付余额" : "赠金" }
+    var geminiTitle: String {
+        if gemini.localEstimate != nil { return gemini.prepaidDecrease != nil ? "预付已用·估" : "赠金估算" }
+        return gemini.grant == nil ? "预付余额" : "赠金"
+    }
     var geminiPrimary: String {
-        if let debit = gemini.prepaidDecrease { return "−" + debit.displayText }
+        if let debit = gemini.prepaidDecrease { return "−" + (gemini.localEstimate == nil ? debit.displayText : debit.shortEstimate) }
+        if gemini.localEstimate != nil { return gemini.shownGrant?.shortEstimate ?? "—" }
         return gemini.grant?.value.displayText ?? geminiBalanceText
     }
     var geminiAlert: String? {
-        guard let grant = gemini.grant?.value else { return nil }
+        guard let grant = gemini.shownGrant else { return nil }
         if gemini.prepaidDecrease != nil { return "已动用预付" }
         if grant.amount == 0 { return "赠金已用尽" }
-        if let prepay = gemini.balance?.value, prepay.amount <= 0 { return "预付已用尽" }
+        if let prepay = gemini.shownPrepay, prepay.amount <= 0 { return "预付已用尽" }
         if grant.currency == "JPY", grant.amount <= 1000 { return "赠金不足" }
         return nil
     }
     var geminiDetail: String {
         guard gemini.grant != nil else { return gemini.balance == nil ? "点击导入余额" : geminiStamp }
         let prepay = "预付 " + geminiBalanceText
+        if let l = gemini.activeLedger {
+            let status: String
+            if errors["googleAuth"] != nil || errors["googleUsage"] != nil { status = "同步失败" }
+            else if l.warning != nil { status = "部分估算" }
+            else if let alert = geminiAlert { status = alert }
+            else if let check = l.checked {
+                let time = check.formatted(.dateTime.hour(.twoDigits(amPM:.omitted)).minute(.twoDigits))
+                status = Date().timeIntervalSince(check) > 900 ? "待更新" : (l.charges.isEmpty ? "暂无用量 " : "估算 ") + time
+            } else { status = "待同步" }
+            return prepay + " · " + status
+        }
+        if gemini.project != nil && gemini.activeLedger == nil { return prepay + " · 请校准" }
         return prepay + " · " + (geminiAlert ?? geminiStamp)
     }
     var geminiStamp: String {
@@ -135,6 +163,7 @@ struct GeminiCache: Codable {
 
     func setGeminiGrant(_ value: GeminiBalance?) {
         gemini.lastStudioRead = Date()
+        gemini.ledger = nil
         gemini.grant = value.map { Record(value: $0, date: Date(), period: nil) }
         persistGemini()
         onChange?()
@@ -143,6 +172,7 @@ struct GeminiCache: Codable {
     func setGeminiBalance(_ value: GeminiBalance?) {
         if gemini.prepaidReference?.currency != value?.currency { gemini.prepaidReference = nil }
         gemini.lastStudioRead = Date()
+        gemini.ledger = nil
         gemini.balance = value.map { Record(value: $0, date: Date(), period: nil) }
         persistGemini()
         onChange?()
@@ -151,6 +181,21 @@ struct GeminiCache: Codable {
     func resetPrepaidReference() {
         guard let p = gemini.balance?.value, p.amount > 0 else { return }
         gemini.prepaidReference = p
+        persistGemini()
+        onChange?()
+    }
+
+    func calibrateGoogle(grant: GeminiBalance, prepaid: GeminiBalance, reset: Bool) {
+        guard !preview, grant.currency == prepaid.currency, grant.amount >= 0, prepaid.amount >= 0 else { return }
+        gemini.calibrate(grant,prepaid,at:Date(),newReference:reset)
+        persistGemini()
+        onChange?()
+        refreshGoogle(force:true)
+    }
+
+    func setYenRate(_ rate: Decimal) {
+        guard !preview, rate > 0, rate <= 10000 else { return }
+        gemini.yenPerDollar = rate
         persistGemini()
         onChange?()
     }
@@ -217,6 +262,41 @@ struct GeminiCache: Codable {
         }
     }
 
+    func connectService(data:Data, project:String = "") {
+        guard !preview, !googleAuthorizing else { return }
+        googleAuthorizing = true
+        errors["googleAuth"] = nil
+        googleAuthorizationTask = Task {
+            defer { googleAuthorizing = false; googleAuthorizationTask = nil }
+            do {
+                let acct = try GoogleServiceAccount.load(data)
+                let target = project.isEmpty ? acct.projectID : project
+                guard GoogleMonitoring.validProject(target) else { throw APIProblem(message:"项目 ID 无效") }
+                let connection = GoogleConnection(id:UUID(),project:target,credential:nil,service:acct)
+                let token = try await connection.accessToken()
+                let now = Date()
+                let trend = try await GoogleMonitoring().usage(project:target,accessToken:token,now:now,
+                    since:gemini.ledger?.queryStart ?? gemini.grant?.date)
+                try Task.checkCancellation()
+                let encoded = String(decoding:try JSONEncoder().encode(connection),as:UTF8.self)
+                try Vault.save(encoded, account:GoogleConnection.account)
+                guard try Vault.read(GoogleConnection.account) == encoded else {
+                    throw APIProblem(message:"未能核验本机钥匙串，连接未完成")
+                }
+                cancelGoogleRefresh()
+                defaults.set(true,forKey:"googleMonitoringEnabled")
+                googleConnection = connection
+                gemini.select(connection)
+                gemini.applyTrend(trend,at:now)
+                lastGoogleAttempt = now
+                persistGemini()
+                onChange?()
+            } catch {
+                if !Task.isCancelled { errors["googleAuth"] = (error as? APIProblem)?.message ?? "未能保存监测账号，请重试" }
+            }
+        }
+    }
+
     private func cancelGoogleRefresh() {
         googleUsageTask?.cancel()
         googleUsageTask = nil
@@ -256,12 +336,12 @@ struct GeminiCache: Codable {
                 }
             }
             do {
-                let token = try await GoogleOAuth.accessToken(for: connection.credential)
+                let token = try await connection.accessToken()
                 try Task.checkCancellation()
                 let now = Date()
-                let value = try await GoogleMonitoring().usage(project: connection.project, accessToken: token, now: now)
+                let value = try await GoogleMonitoring().usage(project: connection.project, accessToken: token, now: now, since:gemini.activeLedger?.queryStart)
                 guard !Task.isCancelled, googleConnection?.id == connection.id else { return }
-                gemini.trend = Record(value: value, date: now, period: nil)
+                gemini.applyTrend(value,at:now)
                 errors["googleUsage"] = nil
                 persistGemini()
             } catch {

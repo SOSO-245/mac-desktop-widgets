@@ -17,49 +17,48 @@ struct GeminiSettings: View {
                     Spacer()
                     Link("打开 AI Studio 账单 ↗", destination: URL(string: "https://aistudio.google.com/billing")!)
                 }
-                Text("预付余额为正时，符合条件的 GCP 赠金优先抵扣。请分别核对两笔金额。Token 同步不会刷新余额。")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                GeminiAmountEditor(store: store, isGrant: true)
-                GeminiAmountEditor(store: store, isGrant: false)
-                HStack {
-                    Text("预付基准 " + (store.gemini.prepaidReference?.displayText ?? "—"))
-                    if let debit = store.gemini.prepaidDecrease {
-                        Text("已动用 " + debit.displayText).foregroundStyle(.orange)
+                GoogleEstimateEditor(store:store)
+                if store.gemini.project == nil {
+                    DisclosureGroup("单独录入或清除一笔余额") {
+                        GeminiAmountEditor(store:store,isGrant:true)
+                        GeminiAmountEditor(store:store,isGrant:false)
                     }
-                    Spacer()
-                    Button("以当前预付为新基准") { store.resetPrepaidReference() }
-                        .disabled((store.gemini.balance?.value.amount ?? 0) <= 0 || store.gemini.balance?.value == store.gemini.prepaidReference)
-                        .help("再次充值后可重新设置，原先的差额将归零")
-                }.font(.caption)
-                Text("赠金用尽后，负数表示预付余额较基准减少的金额。卡片每分钟检查本地导入文件。自动读取官网需另行配置定时任务，账单可能有延迟。")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 if let alert = store.geminiAlert {
                     Text(alert + "，请暂停调用并核对官网账单。卡片不会自动拦截 API 请求。").foregroundStyle(.orange).font(.callout)
                 }
                 Divider()
                 monitoring
             }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
-        }.onAppear {
-            project = store.gemini.project ?? ""
-        }
+        }.onAppear { project = store.gemini.project ?? "" }
+        .onChange(of:store.gemini.project) { _, value in project = value ?? "" }
     }
 
     private var monitoring: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Text("Token 趋势").font(.headline)
+                Text("用量与自动校正").font(.headline)
                 Text(store.gemini.project.map { "监测项目  " + $0 } ?? "可选 · 未连接")
                     .font(.callout).foregroundStyle(.secondary)
                 Spacer()
                 Link("查看项目 ↗", destination: URL(string: "https://aistudio.google.com/projects")!)
             }
-            Text("通过 Google Cloud Monitoring 只读同步指定项目的 GenerateContent 输入配额用量和输出 Token。首次连接需准备桌面应用 OAuth 客户端文件。")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text("每 5 分钟通过 Cloud Monitoring 只读查询，重算近期费用。项目 ID 留空时使用服务账号所在项目。")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            HStack {
+                Button("导入服务账号 JSON…") { chooseClient(service:true) }
+                    .disabled(store.googleAuthorizing || (!projectID.isEmpty && !GoogleMonitoring.validProject(projectID)))
+                if let connection = store.googleConnection {
+                    Image(systemName:"checkmark.circle.fill").foregroundStyle(.green)
+                    Text(connection.service == nil ? "已连接 · Google OAuth" : "已连接 · 服务账号").font(.callout)
+                }
+            }
             DisclosureGroup("如何连接 Google 用量", isExpanded: $showHelp) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("1. 从 AI Studio 复制项目 ID 或项目号，确认项目已启用 Cloud Monitoring API，登录账号有 Monitoring Viewer 等读取权限。")
-                    Text("2. 从 Google Auth Platform 获取「桌面应用」类型的 OAuth 客户端 JSON。外部应用处于测试模式时，测试账号通常每 7 天需重新授权。")
-                    Text("3. 输入项目 ID，选择文件后在系统浏览器完成授权。应用仅请求 monitoring.read，本机钥匙串用于保存连接。")
+                    Text("2. 推荐使用只有 Monitoring Viewer 权限的服务账号，导入 JSON 后凭据保存在本机钥匙串。请勿分享私钥。")
+                    Text("备选方式：从 Google Auth Platform 获取「桌面应用」类型的 OAuth 客户端 JSON。外部应用处于测试模式时，测试账号通常每 7 天需重新授权。")
+                    Text("仅 OAuth 方式需要填写项目 ID 并在浏览器授权。两种方式均仅请求 monitoring.read。")
                     HStack {
                         Link("Monitoring API ↗", destination: URL(string: "https://console.cloud.google.com/apis/library/monitoring.googleapis.com")!)
                         Link("OAuth 客户端 ↗", destination: URL(string: "https://console.cloud.google.com/auth/clients")!)
@@ -74,7 +73,7 @@ struct GeminiSettings: View {
                     ProgressView().controlSize(.small)
                     Button("取消授权") { store.googleAuthorizationTask?.cancel() }
                 } else {
-                    Button("选择 JSON 并授权…") { chooseClient() }
+                    Button("OAuth 授权…") { chooseClient(service:false) }
                         .disabled(!GoogleMonitoring.validProject(projectID))
                     if store.googleConnection != nil {
                         Button(store.googleRefreshing ? "同步中…" : "立即同步") {
@@ -91,7 +90,7 @@ struct GeminiSettings: View {
                 Text("请填写项目 ID 或项目号，不能使用 Gemini API Key 或项目显示名称。").font(.caption).foregroundStyle(.orange)
             }
             if let fileError { Text(fileError).font(.caption).foregroundStyle(.orange) }
-            if store.googleAuthorizing { Text("请在浏览器完成授权，3 分钟后自动取消。").font(.callout) }
+            if store.googleAuthorizing { Text("正在验证只读连接。仅 OAuth 方式需要浏览器确认。").font(.callout) }
             if let reading = store.gemini.trend {
                 Text("用量最后同步 " + reading.date.formatted() + " · 按 UTC 统计 · 自动同步间隔至少 5 分钟")
                     .font(.caption).foregroundStyle(.secondary)
@@ -106,20 +105,21 @@ struct GeminiSettings: View {
         }
     }
 
-    private func chooseClient() {
+    private func chooseClient(service:Bool) {
         let picker = NSOpenPanel()
         picker.allowedContentTypes = [.json]
         picker.allowsMultipleSelection = false
         picker.canChooseDirectories = false
-        picker.title = "选择 Google 桌面应用 OAuth 客户端 JSON"
+        picker.title = service ? "选择本机服务账号 JSON" : "选择 Google 桌面应用 OAuth 客户端 JSON"
         guard picker.runModal() == .OK, let url = picker.url else { return }
         fileError = nil
         guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 65_536,
               let data = try? Data(contentsOf: url) else {
-            fileError = "无法读取客户端文件，请选择 Google 桌面应用 OAuth 客户端 JSON"
+            fileError = "无法读取 JSON 文件，请确认文件格式和大小"
             return
         }
-        store.connectGoogle(project: projectID, clientJSON: data)
+        if service { store.connectService(data:data,project:projectID) }
+        else { store.connectGoogle(project: projectID, clientJSON: data) }
     }
 }
 
@@ -184,5 +184,96 @@ private struct GeminiAmountEditor: View {
     private func save() {
         do { commit(try parse(draft)) }
         catch { problem = error.localizedDescription }
+    }
+}
+
+private struct GoogleEstimateEditor: View {
+    @ObservedObject var store:Store
+    @State private var grant = ""
+    @State private var prepaid = ""
+    @State private var currency = "JPY"
+    @State private var rate = ""
+    @State private var reset = false
+    @State private var editing = false
+    @State private var message = ""
+    var body:some View {
+        VStack(alignment:.leading,spacing:8) {
+            HStack {
+                VStack(alignment:.leading,spacing:4) {
+                    Text("赠金 " + (store.gemini.shownGrant?.shortEstimate ?? "—"))
+                        .font(.headline).monospacedDigit()
+                    Text("预付 " + (store.gemini.shownPrepay?.shortEstimate ?? "—"))
+                }
+                Spacer()
+                if let amount = store.gemini.localEstimate {
+                    VStack(alignment:.trailing,spacing:4) {
+                        Text("校准后估算消耗")
+                        Text(GeminiBalance(amount:amount,currency:store.gemini.grant?.value.currency ?? "JPY").shortEstimate)
+                            .font(.headline).monospacedDigit()
+                    }
+                } else { Text("上次确认值").foregroundStyle(.secondary) }
+            }.padding(10).background(.quaternary,in:RoundedRectangle(cornerRadius:8))
+            if let g = store.gemini.grant, let p = store.gemini.balance {
+                Text("上次记录  " + g.value.displayText + "  /  " + p.value.displayText + "   ·   " + max(g.date,p.date).formatted())
+                if let ref = store.gemini.prepaidReference {
+                    Text("预付基准 " + ref.displayText + "。赠金耗尽后，红色负数表示已动用的预付金额。")
+                }
+            }
+            if let warning = store.gemini.activeLedger?.warning { Text(warning).foregroundStyle(.orange) }
+            if store.gemini.project != nil && store.gemini.activeLedger == nil {
+                Text("请同时校准两笔余额，确认属于当前项目后开始估算。").foregroundStyle(.orange)
+            }
+            DisclosureGroup("手动校准余额",isExpanded:$editing) {
+                VStack(alignment:.leading,spacing:8) {
+                    HStack {
+                        Picker("币种",selection:$currency) {
+                            Text("JPY").tag("JPY"); Text("USD").tag("USD")
+                        }.frame(width:108)
+                        TextField("GCP 赠金",text:$grant)
+                        TextField("预付余额",text:$prepaid)
+                        Button("同时校准") { calibrate() }.disabled(grant.isEmpty || prepaid.isEmpty)
+                    }
+                    Toggle("充值后将本次预付余额设为新基准",isOn:$reset)
+                    Text("请填同一时刻的官网金额。保存后从现在起计算，已计入本次余额的历史消费不会再次扣除。")
+                        .foregroundStyle(.secondary)
+                }.padding(.vertical,5)
+            }.font(.callout)
+            DisclosureGroup("估算规则和汇率") {
+                VStack(alignment:.leading,spacing:6) {
+                    Text("仅估算当前项目。按模型标准价和普通上下文计算，缓存、长上下文、工具、批处理和税费可能造成差异。监测数据延迟时自动回算。充值、退款、赠金变化及到期请重新校准。")
+                    HStack {
+                        Text("1 美元折合")
+                        TextField("日元",text:$rate).frame(width:88)
+                        Text("日元")
+                        Button("更新估算汇率") { updateRate() }
+                        Spacer()
+                        Link("模型价格 ↗",destination:URL(string:"https://ai.google.dev/gemini-api/docs/pricing")!)
+                    }
+                    Text("默认采用 2026 年 12 月 1 日欧洲央行参考汇率。调整后将重算本次校准以来的日元估算，实际结算以 Google 账单为准。")
+                }.padding(.vertical,6)
+            }
+            if !message.isEmpty { Text(message).foregroundStyle(.secondary) }
+        }.font(.caption).fixedSize(horizontal:false,vertical:true)
+        .onAppear {
+            if let code = store.gemini.grant?.value.currency, ["JPY","USD"].contains(code) { currency = code }
+            rate = NSDecimalNumber(decimal: store.gemini.yenPerDollar ?? GeminiCache.defaultJPY).stringValue
+        }
+    }
+    private func calibrate() {
+        do {
+            let g = try GeminiBalance.parseGrant(grant,currency:currency)
+            let p = try GeminiBalance.parse(prepaid,currency:currency)
+            guard p.amount >= 0 else { message="请输入非负预付余额";return }
+            store.calibrateGoogle(grant:g,prepaid:p,reset:reset)
+            grant = ""; prepaid = ""; editing = false; reset = false
+            message = store.errors["googleCache"] ?? "已校准两笔余额"
+        } catch { message = error.localizedDescription }
+    }
+    private func updateRate() {
+        guard rate.range(of:#"\A[0-9]{1,5}(?:\.[0-9]{1,8})?\z"#,options:.regularExpression) != nil,
+              let v = Decimal(string:rate,locale:Locale(identifier:"en_US_POSIX")),v>0,v<=10000 else {
+            message="请输入有效的美元兑日元汇率";return
+        }
+        store.setYenRate(v);message = store.errors["googleCache"] ?? "已更新日元估算汇率"
     }
 }

@@ -115,6 +115,11 @@ struct Card: View {
         if let p = store.gemini.balance { lines.append("预付余额 " + p.value.displayText + " · " + p.date.formatted()) }
         if let debit = store.gemini.prepaidDecrease { lines.append("负数代表预付余额较基准减少 " + debit.displayText) }
         if let alert = store.geminiAlert { lines.append(alert + "，请先核对账单再继续调用") }
+        if let estimate = store.gemini.localEstimate {
+            lines.append("自上次校准后估算消耗 " + GeminiBalance(amount:estimate,currency:store.gemini.grant?.value.currency ?? "JPY").shortEstimate)
+        }
+        if let note = store.gemini.activeLedger?.warning { lines.append(note) }
+        if let last = store.gemini.activeLedger?.checked { lines.append("监测同步 " + last.formatted()) }
         lines.append("点击查看 Google 余额与 Token 同步设置")
         return lines.joined(separator: "\n")
     }
@@ -137,7 +142,7 @@ struct Card: View {
                     if store.allowanceText != nil { creditSummary }
                     else { stateLine(provider: "openai") }
                     Spacer(minLength: 2)
-                    metric(store.gemini.grant == nil ? "Gemini 预付" : "Gemini 赠金", store.geminiPrimary, color: store.geminiAlert == nil ? geminiBar : .red, provider: "gemini", help: geminiHelp)
+                    metric(store.gemini.localEstimate != nil ? "Gemini 预估" : (store.gemini.grant == nil ? "Gemini 预付" : "Gemini 赠金"), store.geminiPrimary, color: store.geminiAlert == nil ? geminiBar : .red, provider: "gemini", help: geminiHelp)
                     Text(store.geminiDetail).font(.system(size: 8)).foregroundStyle(store.geminiAlert == nil ? muted : geminiBar).lineLimit(1).minimumScaleFactor(0.72)
                         .onTapGesture { openProvider("gemini") }.help(geminiHelp)
                 }.frame(maxWidth: .infinity, alignment: .leading)

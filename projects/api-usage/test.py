@@ -31,8 +31,9 @@ for suite, sources in [
     ("GeminiBalance", ["GeminiBalance"]),
     ("GoogleOAuth", ["GoogleOAuth"]),
     ("GoogleMonitoring", ["GoogleMonitoring"]),
+    ("GoogleServiceAccount", ["GoogleOAuth","GoogleServiceAccount"]),
     ("GeminiIntegration", ["GeminiBalance", "GoogleOAuth", "GoogleMonitoring",
-                            "GeminiStore", "Store", "UsageWindow", "SiliconWebLogin"]),
+                            "GoogleServiceAccount", "GeminiEstimate", "GeminiStore", "Store", "UsageWindow", "SiliconWebLogin"]),
 ]:
     with tempfile.TemporaryDirectory(prefix='api-gemini-tests-') as d:
         exe = Path(d) / 'tests'

@@ -144,6 +144,83 @@ import Foundation
         check(ledger.geminiPrimary == "JP¥0", "manual reference renewal")
         let roundtrip = try JSONDecoder().decode(GeminiCache.self, from: JSONEncoder().encode(ledger.gemini))
         check(roundtrip.prepaidReference?.amount == 2950, "reference persisted")
+        // Repeated windows must replace prior estimates, never decrement the verified pair.
+        let jpy = { (amount:Decimal) in GeminiBalance(amount:amount,currency:"JPY") }
+        let usd = { (amount:Decimal) in GeminiBalance(amount:amount,currency:"USD") }
+        let anchor = now.addingTimeInterval(-300)
+        func sample(_ n:Int64, _ kind:String = "paid", _ mode:String = "", _ model:String = "gemini-4-carbon", _ offset:Double = -60) -> GoogleMeterPoint {
+            GoogleMeterPoint(end:now.addingTimeInterval(offset),model:model,kind:kind,tokens:n,modality:mode)
+        }
+        func measured(_ points:[GoogleMeterPoint], start:Date?=nil) -> GoogleTrend {
+            GoogleTrend(hourly:[], weekly:[],note:nil,metering:points,meteringStart:start ?? now.addingTimeInterval(-86400))
+        }
+        let review=Store(preview:true)
+        review.gemini = GeminiCache()
+        review.gemini.project="test-project"
+        review.gemini.yenPerDollar=100
+        review.gemini.calibrate(jpy(1000),jpy(3600),at:anchor,newReference:true)
+        func apply(_ s:[GoogleMeterPoint]) { review.gemini.applyTrend(measured(s),at:now) }
+        apply([])
+        check(review.gemini.localEstimate == nil && review.geminiPrimary == "JP¥1,000","empty response leaves confirmed values")
+        let m:Int64=1_000_000
+        let paid=[sample(m),sample(100_000,"output","TEXT")]
+        apply(paid)
+        check(review.gemini.localEstimate == 600 && review.geminiPrimary == "JP¥400","separate input and output rates")
+        apply(paid)
+        check(review.gemini.localEstimate == 600,"idempotent query")
+        apply([sample(m)])
+        check(review.gemini.localEstimate == 600 && review.gemini.activeLedger?.warning != nil,"missing output preserves previous estimate")
+        apply([sample(m),sample(400_000,"output","text")])
+        check(review.geminiPrimary == "−JP¥200" && review.geminiBalanceText == "JP¥3,400","late output consumes only excess")
+        check(review.geminiAlert == "已动用预付" && review.gemini.grant?.value == jpy(1000) && review.gemini.balance?.value == jpy(3600),"confirmed amounts immutable")
+        apply([])
+        check(review.geminiPrimary == "−JP¥200" && review.gemini.activeLedger?.warning != nil,"empty response cannot erase charges")
+        apply([sample(m),sample(300_000,"output","text")])
+        check(review.geminiPrimary == "JP¥0" && review.geminiAlert == "赠金已用尽","correct downward to exact depletion")
+        apply([sample(m),sample(8*m,"output","text")])
+        check(review.geminiPrimary == "−JP¥3,600" && review.geminiBalanceText == "JP¥0","cap at prepaid principal")
+        apply([sample(m,"free"),sample(m,"output","TEXT")])
+        check(review.gemini.localEstimate == 0,"free-only output ignored")
+        apply([sample(m,"free"),sample(m,"paid"),sample(m,"output","text")])
+        check(review.gemini.localEstimate == 400 && review.gemini.activeLedger?.warning != nil,"mixed tiers flagged")
+        apply(paid)
+        let restoredEstimate = try JSONDecoder().decode(GeminiCache.self,from:JSONEncoder().encode(review.gemini))
+        check(restoredEstimate.shownGrant == jpy(400) && restoredEstimate.trend?.value.metering == nil,"restart retains journal not raw token histories")
+        review.gemini.yenPerDollar = 150
+        check(review.gemini.shownGrant == jpy(100),"manual exchange rate")
+        review.gemini.project="other-project"
+        check(review.gemini.localEstimate == nil,"do not use prior project")
+        review.gemini.calibrate(jpy(0),jpy(3400),at:now.addingTimeInterval(-45),newReference:false)
+        apply(paid)
+        check(review.geminiPrimary == "−JP¥200" && review.gemini.localEstimate == nil,"manual anchor prevents replay and keeps debit history")
+        review.gemini.calibrate(jpy(0),jpy(3400),at:anchor,newReference:true)
+        apply(paid)
+        check(review.geminiPrimary == "−JP¥900","fresh prepaid reference")
+        review.gemini.calibrate(usd(20),usd(40),at:anchor,newReference:true)
+        apply([sample(m,"paid","","gemini-4-carbon",-300),sample(m,"paid","","unknown-model")])
+        check(review.gemini.localEstimate == 0 && review.gemini.activeLedger?.warning?.contains("unknown-model") == true,"exclusive boundary and missing price")
+        apply([sample(m,"paid","","gemini-3.1-flash-image"),sample(m,"output","IMAGE","gemini-3.1-flash-image")])
+        check(review.gemini.localEstimate == 60.5 && review.gemini.shownPrepay == usd(0),"image price and no FX for USD")
+        review.gemini.calibrate(jpy(500),jpy(0),at:anchor,newReference:true)
+        apply(paid)
+        check(review.gemini.localEstimate == nil && review.geminiAlert == "预付已用尽","inactive wallet")
+        check(GeminiPrice.rate("gemini-3.8-flash", at:now)?.input == 1.5 && GeminiPrice.rate("gemini-3.8-flash", at:now.addingTimeInterval(-3600))?.input == 0.75,"promotion boundary")
+        review.gemini.calibrate(usd(8),usd(40),at:now.addingTimeInterval(-32*86400),newReference:true)
+        apply(paid)
+        check(review.gemini.activeLedger?.gap == true,"offline gap exposed")
+        let timestamp = now.addingTimeInterval(60)
+        let authoritative = GeminiCache.StudioReading(recordedAt:timestamp.timeIntervalSince1970,grantJPY:"50",prepaidJPY:"4200")
+        check(try review.gemini.importStudio(JSONEncoder().encode(authoritative),now:timestamp),"fresh official correction accepted")
+        check(review.gemini.localEstimate == nil && review.gemini.shownGrant == jpy(50),"official pair resets ledger")
+        review.gemini.calibrate(jpy(2000),jpy(1000),at:anchor,newReference:true)
+        review.gemini.yenPerDollar = 160
+        let banana = "gemini-nano-banana-3"
+        let generated = [sample(25,"paid","",banana), sample(2,"paid","",banana),
+                         sample(1600,"output","image",banana), sample(300,"output","text",banana)]
+        apply(generated)
+        check(review.gemini.localEstimate == Decimal(string:"8.04648") && review.gemini.shownPrepay == jpy(1000),"Nano Banana 3 separate image and text pricing")
+        apply(generated)
+        check(review.geminiPrimary == "JP¥1,991.95" && review.gemini.activeLedger?.charges.count == 1, "replayed image sample remains one charge")
         print("PASS \(count) Gemini 卡片趋势、缓存和旧版兼容检查")
     }
 }

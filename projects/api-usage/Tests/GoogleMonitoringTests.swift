@@ -38,12 +38,16 @@ private final class MonitoringMock: URLProtocol {
         let edge = "2026-12-16T00:00:00Z", recent = "2026-12-16T12:14:30.123456789Z"
         let empty = (200, "{}")
         func series(_ type: String, _ points: [(String, String)], limit: String = "", model: String = "test",
-                    container: String = "projects/test-project") -> [String: Any] {
+                    container: String = "projects/test-project", extra: [String: String] = [:],
+                    owner: [String: String]? = nil) -> [String: Any] {
             var labels = ["model": model]
+            var resource = owner ?? ["resource_container": container]
+            resource["location"] = "global"
             if !limit.isEmpty { labels["limit_name"] = limit }
+            labels.merge(extra) { _, new in new }
             return [
                 "metric": ["type": type, "labels": labels] as [String: Any],
-                "resource": ["type": prefix + "Location", "labels": ["resource_container": container, "location": "global"]] as [String: Any],
+                "resource": ["type": prefix + "Location", "labels": resource] as [String: Any],
                 "metricKind": "DELTA", "valueType": "INT64",
                 "points": points.map { ["interval": ["endTime": $0.0], "value": ["int64Value": $0.1]] }
             ]
@@ -55,10 +59,11 @@ private final class MonitoringMock: URLProtocol {
         func query(_ request: URLRequest, _ name: String) -> String? {
             URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == name }?.value
         }
-        func run(_ replies: [(Int, String)], id: String = "test-project", key: String = "isolated-token") async throws -> GoogleTrend {
+        func run(_ replies: [(Int, String)], id: String = "test-project", key: String = "isolated-token",
+                 since: Date? = nil) async throws -> GoogleTrend {
             MonitoringMock.requests = []
             MonitoringMock.replies = replies
-            return try await client.usage(project: id, accessToken: key, now: now)
+            return try await client.usage(project: id, accessToken: key, now: now, since: since)
         }
         func failure(_ replies: [(Int, String)], _ message: String, id: String = "test-project", key: String = "isolated-token") async {
             do { _ = try await run(replies, id: id, key: key); fatalError("应拒绝无效数据") }
@@ -104,6 +109,52 @@ private final class MonitoringMock: URLProtocol {
         let encoded = try JSONEncoder().encode(result)
         let decoded = try JSONDecoder().decode(GoogleTrend.self, from: encoded)
         check(decoded.hourly == result.hourly && decoded.weekly == result.weekly && decoded.note == result.note, "缓存往返")
+        check(decoded.metering == result.metering && decoded.meteringStart == result.meteringStart, "计量缓存往返")
+        let legacy = try JSONDecoder().decode(GoogleTrend.self, from: Data(#"{"hourly":[],"weekly":[]}"#.utf8))
+        check(legacy.metering == nil && legacy.meteringStart == nil, "旧版无计量数据的缓存仍可读取")
+        let recentEnd = try Date(recent, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true))
+        let raw = result.metering ?? []
+        check(raw.contains(GoogleMeterPoint(end: recentEnd, model: "test", kind: "paid", tokens: 10, modality: "")),
+              "同模型同终点可合并不同付费档位，保留亚秒终点")
+        check(raw.contains { $0.kind == "free" && $0.tokens == 0 }, "免费档真实零值可区分缺测")
+        check(raw.filter { $0.kind == "paid" && $0.model == "other" }.map(\.tokens) == [10], "同终点不同模型保留")
+        check(raw.filter { $0.kind == "paid" && $0.model == "test" }.map(\.tokens) == [30, 20, 10],
+              "同小时同额的多条配额只保留最细一组，不叠加")
+
+        let oldStart = try Date("2026-11-28T12:05:00Z", strategy: .iso8601)
+        let oldEnd = oldStart.addingTimeInterval(60)
+        let repeated = series(output, [(recent, "6")], extra: ["output_modality":"TEXT", "thinking_enabled":"false"])
+        let replay = [
+            page([repeated], next: "next"),
+            page([repeated,
+                  series(output, [(recent, "3")], extra: ["output_modality":"TEXT", "thinking_enabled":"true"]),
+                  series(output, [(recent, "5")], extra: ["output_modality":"AUDIO"])]),
+            page([series(paid, [(oldStart.ISO8601Format(),"100"), (oldEnd.ISO8601Format(),"12"), (recent,"7")],
+                         extra: ["input_modality":"TEXT"])]),
+            empty, empty, page([series(free, [(recent,"45")])])
+        ]
+        let extended = try await run(replay, since: oldStart)
+        check(extended.meteringStart == oldStart && MonitoringMock.requests.allSatisfy {
+            query($0,"interval.startTime") == oldStart.ISO8601Format()
+        }, "计量窗口可早于七天并覆盖分页")
+        let samples = extended.metering ?? []
+        check(samples.first == GoogleMeterPoint(end: oldEnd, model: "test", kind: "paid", tokens: 12, modality: "TEXT"),
+              "校准瞬间终点不重复收费，其后第一个计量点保留")
+        check(extended.weekly.map(\.tokens) == [66] && extended.hourly.map(\.tokens) == [66], "旧计量样本不进入七天和小时图表")
+        check(samples.filter { $0.kind == "output" && $0.modality == "TEXT" }.map(\.tokens) == [9],
+              "重复页只算一次，独立输出维度仍应计入")
+        check(samples.filter { $0.kind == "output" && $0.modality == "AUDIO" }.map(\.tokens) == [5], "跨模态输出不混合")
+        check(samples.filter { $0.kind == "free" }.map(\.tokens) == [45], "相同模型与时间的免费和付费输入不混合")
+        let again = try await run(replay, since: oldStart)
+        check(again.metering == samples, "重复轮询的样本顺序稳定")
+        let bounded = try await run(Array(repeating: empty, count: 5), since: .distantPast)
+        check(bounded.meteringStart == now.addingTimeInterval(-30 * 86400) && bounded.metering?.isEmpty == true,
+              "最远只查三十天，缺测不补零")
+        let short = try await run(Array(repeating: empty, count: 5), since: now.addingTimeInterval(-60))
+        check(short.meteringStart == result.meteringStart, "近期校准不缩短图表窗口")
+        await failure([page([series(output, [(recent,"5")])], next: "next"),
+                       page([series(output, [(recent,"8")])])], "计数冲突")
+        await failure([page([series(output, [(recent,"2")], model: String(repeating:"m", count:257))])], "模型")
 
         let both = try await run([page([series(output, [(recent, "3")])]), page([series(paid, [(recent, "7")])]), empty, empty, empty], id: number)
         check(both.note == nil && both.hourly.first?.tokens == 10, "同小时输入加输出")
@@ -114,6 +165,32 @@ private final class MonitoringMock: URLProtocol {
                   series(paid, [(recent, "7")], limit: "day", container: project)]), empty, empty, empty
         ])
         check(aliases.hourly.first?.tokens == 10, "项目名及项目号不同表示不重复统计")
+        let owner = ["project_id": project]
+        let imageModel = "gemini-nano-banana-3"
+        let mixedNames = ["project_id": project, "resource_container": "projects/" + number]
+        let imageResults = try await run([
+            page([series(output, [(recent, "1600")], model: imageModel,
+                         extra: ["output_modality":"image","thinking_enabled":"true"], owner: owner),
+                  series(output, [(recent, "300")], model: imageModel,
+                         extra: ["output_modality":"text","thinking_enabled":"true"], owner: owner)]),
+            page([series(paid, [("2026-12-16T12:13:13Z","25"),(recent,"2")], limit:"minute",
+                         model:imageModel, extra:["method":"GenerateContent"], owner:owner),
+                  series(paid, [("2026-12-16T12:13:56Z","27")], limit:"perUser",
+                         model:imageModel, extra:["method":"GenerateContent"], owner:mixedNames)]),
+            empty, empty, empty
+        ])
+        check(imageResults.note == nil && imageResults.hourly.map(\.tokens) == [1927], "支持 project_id 并合并两种标签下的配额")
+        check(imageResults.metering?.filter { $0.kind == "paid" }.map(\.tokens) == [25,2], "多档限制只取一次输入")
+        check(imageResults.metering?.filter { $0.modality == "image" }.map(\.tokens) == [1600], "保留图像输出")
+        check(imageResults.metering?.filter { $0.modality == "text" }.map(\.tokens) == [300], "保留文本输出")
+        let idByNumber = try await run([page([series(output, [(recent,"9")], owner:owner)]), empty,empty,empty,empty],id:number)
+        check(idByNumber.hourly.first?.tokens == 9, "项目号查询兼容 project_id")
+        for invalid in [[:], ["project_id":""], ["project_id":"other-project"],
+                        ["project_id":project,"resource_container":"projects/other-project"],
+                        ["project_id":"other-project","resource_container":project],
+                        ["project_id":number,"resource_container":"projects/67890"]] {
+            await failure([page([series(output, [(recent,"2")], owner:invalid)])], "项目")
+        }
         let none = try await run(Array(repeating: empty, count: 5))
         check(none.note != nil && none.hourly.isEmpty && none.weekly.isEmpty, "无数据保留未知")
         let onlyOut = try await run([page([series(output, [(recent, "2")])]), (404, "{}"), empty, empty, empty])

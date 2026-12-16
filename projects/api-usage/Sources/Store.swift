@@ -54,6 +54,7 @@ struct Vault {
     private var generation = 0
     private var timer: Timer?
     private var studioImportTimer: Timer?
+    private var googleTimer: Timer?
     private let client = APIClient()
     private let cache: URL
     @Published var creditSchedule=CreditSchedule()
@@ -101,6 +102,10 @@ struct Vault {
         studioImportTimer?.invalidate()
         studioImportTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.checkStudioImport() }
+        }
+        googleTimer?.invalidate()
+        googleTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats:true) { [weak self] _ in
+            Task { @MainActor in self?.refreshGoogle(force:false) }
         }
         SiliconWebLogin.shared.onReading = { [weak self] reading in
             guard let self else { return }
@@ -157,7 +162,7 @@ struct Vault {
     func refresh(manual: Bool = false) async {
         guard !refreshing, !preview else { return }
         checkStudioImport()
-        refreshGoogle(force: manual)
+        if manual || lastGoogleAttempt == nil { refreshGoogle(force: manual) }
         SiliconWebLogin.shared.syncCurrentBill(force: manual)
         refreshing = true; defer { refreshing = false; onChange?() }
         expireMonth(); let month = creditSchedule.period(); let revision = generation

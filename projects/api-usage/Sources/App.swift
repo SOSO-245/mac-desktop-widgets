@@ -63,6 +63,10 @@ final class APIHostingView: NSHostingView<Card> {
         AppUpdater.shared.beforeShowingUpdate = { [weak self] in self?.closePopover() }
         AppUpdater.shared.attach(to: status)
         store.start(); updateStatus()
+        if CommandLine.arguments.contains("--google-settings") {
+            store.focusGemini = true
+            showSettings()
+        }
         if !store.hasOpenAI && !store.hasDeepSeek && store.gemini.balance == nil && store.gemini.grant == nil && store.googleConnection == nil { showSettings() }
     }
     func panel() -> CardPanel {

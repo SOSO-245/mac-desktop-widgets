@@ -40,4 +40,4 @@ Mac 实时监测：18 项采集解析、时效与网卡计数差值检查，以�
 ## API 用量卡片
 `python3 projects/api-usage/test.py` 运行 API 与布局桥接隔离测试。
 `python3 scripts/build_release.py --projects api-usage desktop-toolbox --output /tmp/api-release` 构建两个增量包。
-API 卡片与桌面工具箱采用手动更新，不进入六款 Sparkle 自动更新清单。
+API 卡片有独立的 Sparkle 清单和发行签名。单独构建时仅选择 `--projects api-usage`，签名流程见[软件更新](UPDATES.md)。

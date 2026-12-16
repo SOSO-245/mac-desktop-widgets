@@ -1,9 +1,21 @@
 import Foundation
 
+/// A raw Monitoring delta, not an invoice. Output counters do not carry a tier.
+struct GoogleMeterPoint: Codable, Equatable {
+    let end: Date
+    let model: String
+    let kind: String
+    let tokens: Int64
+    let modality: String
+}
+
 struct GoogleTrend: Codable {
     let hourly: [UsagePoint]
     let weekly: [UsagePoint]
     let note: String?
+    // Optional for caches written before metering was introduced.
+    var metering: [GoogleMeterPoint]? = nil
+    var meteringStart: Date? = nil
 }
 
 /// Project-scoped GenerateContent counters from Google Cloud Monitoring.
@@ -34,21 +46,24 @@ struct GoogleMonitoring {
         return project.range(of: #"\A[a-z][a-z0-9-]{4,28}[a-z0-9]\z"#, options: .regularExpression) != nil
     }
 
-    func usage(project: String, accessToken: String, now: Date) async throws -> GoogleTrend {
+    func usage(project: String, accessToken: String, now: Date, since: Date? = nil) async throws -> GoogleTrend {
         guard Self.validProject(project) else { throw APIProblem(message: "请填写有效的 Google Cloud 项目 ID 或项目号") }
         guard !accessToken.isEmpty, accessToken.utf8.allSatisfy({ (33...126).contains($0) }) else {
             throw APIProblem(message: "Google 授权无效，请重新连接")
         }
-        let start = Month.calendar.startOfDay(for: now).addingTimeInterval(-6 * 86400)
+        let chartStart = Month.calendar.startOfDay(for: now).addingTimeInterval(-6 * 86400)
+        let start = max(now.addingTimeInterval(-30 * 86400), min(chartStart, since ?? chartStart))
         let last24 = floor(now.timeIntervalSince1970 / 3600) * 3600 - 23 * 3600
         let deadline = Date().addingTimeInterval(45)
         var inputs = [Date: Int64](), outputs = [Date: Int64]()
+        var samples = [MeterKey: Int64]()
         var ambiguous = false, missing = 0
         var alternateID: String?
         // One metric per GET. Retain raw deltas so the current partial hour and
         // both UTC windows can share one query, independent of refresh time.
         for metric in [Self.output] + Self.inputs {
-            var counts = [SeriesKey: [String: Int64]]()
+            var counts = [SeriesKey: [String: Deltas]]()
+            let kind = metric == Self.output ? "output" : (metric.contains("_free_tier_") ? "free" : "paid")
             var cursor: String?, seen = Set<String>()
             repeat {
                 try Task.checkCancellation()
@@ -71,9 +86,26 @@ struct GoogleMonitoring {
             } while cursor?.isEmpty == false
             for (key, limits) in counts {
                 // The same tokens can be charged against several quota limits.
-                // Sum each limit separately before keeping a single hourly value.
-                guard let count = limits.values.max() else { continue }
-                if limits.values.contains(where: { $0 != count }) { ambiguous = true }
+                // Select one whole limit per hour, keeping the most granular
+                // timeline on ties. Pointwise maxima would double-count a
+                // minute series and a coarser series ending at different times.
+                guard let selected = limits.max(by: {
+                    ($0.value.total, $0.value.points.count, $0.key) <
+                    ($1.value.total, $1.value.points.count, $1.key)
+                })?.value else { continue }
+                let count = selected.total
+                if limits.values.contains(where: { $0.total != count }) { ambiguous = true }
+                let model = key.labels["model"] ?? ""
+                let modality = key.labels[kind == "output" ? "output_modality" : "input_modality"] ?? ""
+                guard model.utf8.count <= 256, modality.utf8.count <= 64 else {
+                    throw APIProblem(message: "Google 监测模型或模态字段异常")
+                }
+                for (end, value) in selected.points {
+                    let id = MeterKey(end: end, model: model, kind: kind, modality: modality)
+                    try Self.add(value, to: &samples[id, default: 0])
+                    guard samples.count <= 240_000 else { throw APIProblem(message: "Google 计量数据过多，请缩短校准周期") }
+                }
+                guard key.hour >= chartStart else { continue }
                 if metric == Self.output { try Self.add(count, to: &outputs[key.hour, default: 0]) }
                 else { try Self.add(count, to: &inputs[key.hour, default: 0]) }
             }
@@ -101,7 +133,14 @@ struct GoogleMonitoring {
         else if inputs.keys != outputs.keys { notes.append("部分小时仅有输入或输出指标") }
         if missing > 0 { notes.append("部分 Google 监测指标不可用") }
         if ambiguous { notes.append("同一小时的配额计数不同，已取最大值") }
-        return GoogleTrend(hourly: hourly, weekly: weekly, note: notes.isEmpty ? nil : notes.joined(separator: " · "))
+        try Task.checkCancellation()
+        let points = samples.map { key, tokens in
+            GoogleMeterPoint(end: key.end, model: key.model, kind: key.kind, tokens: tokens, modality: key.modality)
+        }.sorted {
+            ($0.end, $0.model, $0.kind, $0.modality) < ($1.end, $1.model, $1.kind, $1.modality)
+        }
+        return GoogleTrend(hourly: hourly, weekly: weekly, note: notes.isEmpty ? nil : notes.joined(separator: " · "),
+                           metering: points, meteringStart: start)
     }
 
     private static func add(_ value: Int64, to total: inout Int64) throws {
@@ -159,7 +198,8 @@ struct GoogleMonitoring {
         case 429: throw APIProblem(message: "Google 监测请求受限，请稍后重试")
         default: throw APIProblem(message: "Google 监测暂不可用（\(http.statusCode)）")
         }
-        guard let page = try? JSONDecoder().decode(Page.self, from: data), page.error == nil else {
+        guard data.count <= 16 * 1024 * 1024,
+              let page = try? JSONDecoder().decode(Page.self, from: data), page.error == nil else {
             throw APIProblem(message: "Google 监测响应格式无效")
         }
         guard page.executionErrors?.isEmpty != false else {
@@ -182,6 +222,27 @@ struct GoogleMonitoring {
         let labels: [String: String]
     }
 
+    private struct MeterKey: Hashable {
+        let end: Date
+        let model: String
+        let kind: String
+        let modality: String
+    }
+
+    private struct Deltas {
+        var total: Int64 = 0
+        var points = [Date: Int64]()
+
+        mutating func record(end: Date, value: Int64) throws {
+            if let previous = points[end] {
+                guard previous == value else { throw APIProblem(message: "Google 同一时段的计数冲突，请重新同步") }
+                return
+            }
+            try GoogleMonitoring.add(value, to: &total)
+            points[end] = value
+        }
+    }
+
     private struct Series: Decodable {
         struct Entity: Decodable { let type: String; let labels: [String: String]? }
         struct Point: Decodable {
@@ -196,17 +257,21 @@ struct GoogleMonitoring {
         let valueType: String
         let points: [Point]
 
-        func add(to counts: inout [SeriesKey: [String: Int64]], metric expected: String, project: String,
+        func add(to counts: inout [SeriesKey: [String: Deltas]], metric expected: String, project: String,
                  alternateID: inout String?, start: Date, end: Date) throws {
             guard metric.type == expected, metricKind == "DELTA", valueType == "INT64",
-                  resource.type == GoogleMonitoring.prefix + "Location", var resourceLabels = resource.labels,
-                  let container = resourceLabels.removeValue(forKey: "resource_container") else {
+                  resource.type == GoogleMonitoring.prefix + "Location", var resourceLabels = resource.labels else {
                 throw APIProblem(message: "Google 监测项目或指标不匹配")
             }
-            // A request by project ID may be returned as projects/NUMBER or
-            // vice versa. Reject conflicting containers across all five queries.
-            let source = container.hasPrefix("projects/") ? String(container.dropFirst(9)) : container
-            if source != project {
+            // Location series can identify the owner using project_id or
+            // resource_container. Check each supplied label and exclude both
+            // from grouping so aliases never split one set of quota limits.
+            let owners = [resourceLabels.removeValue(forKey: "project_id"),
+                          resourceLabels.removeValue(forKey: "resource_container")].compactMap { $0 }
+            guard !owners.isEmpty else { throw APIProblem(message: "Google 监测缺少项目标识") }
+            for owner in owners {
+                let source = owner.hasPrefix("projects/") ? String(owner.dropFirst(9)) : owner
+                if source == project { continue }
                 guard GoogleMonitoring.validProject(source), (Int64(project) == nil) != (Int64(source) == nil),
                       alternateID == nil || alternateID == source else {
                     throw APIProblem(message: "Google 监测项目不匹配")
@@ -227,7 +292,7 @@ struct GoogleMonitoring {
                 guard time > start, time <= end else { continue }
                 let hour = Date(timeIntervalSince1970: (ceil(time.timeIntervalSince1970 / 3600) - 1) * 3600)
                 let key = SeriesKey(hour: hour, resource: resourceLabels, labels: labels)
-                try GoogleMonitoring.add(count, to: &counts[key, default: [:]][limit, default: 0])
+                try counts[key, default: [:]][limit, default: Deltas()].record(end: time, value: count)
             }
         }
     }
