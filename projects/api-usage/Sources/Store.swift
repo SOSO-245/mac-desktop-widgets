@@ -38,20 +38,31 @@ struct Vault {
     @Published var refreshing = false
     @Published var hasOpenAI = false
     @Published var hasDeepSeek = false
+    @Published var gemini = GeminiCache()
+    @Published var googleRefreshing = false
+    @Published var googleAuthorizing = false
+    @Published var focusGemini = false
+    var googleConnection: GoogleConnection?
+    var googleAuthorizationTask: Task<Void, Never>?
+    var googleUsageTask: Task<Void, Never>?
+    var lastGoogleAttempt: Date?
+    var geminiCacheURL: URL { cache.deletingLastPathComponent().appendingPathComponent("gemini.json") }
     @Published var message = ""
-    let defaults = UserDefaults.standard
+    let defaults: UserDefaults
     var onChange: (() -> Void)?
     private var keys: [String: String] = [:]
     private var generation = 0
     private var timer: Timer?
+    private var studioImportTimer: Timer?
     private let client = APIClient()
     private let cache: URL
     @Published var creditSchedule=CreditSchedule()
     let preview: Bool
-    init(preview: Bool = false) {
+    init(preview: Bool = false, dataFolder: URL? = nil, defaults: UserDefaults = .standard) {
         self.preview = preview
-        cache = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("APIUsageCard/cache.json")
-        if let data=defaults.data(forKey:"openaiCreditSchedule"),let saved=try? JSONDecoder().decode(CreditSchedule.self,from:data),saved.valid {creditSchedule=saved}
+        self.defaults = defaults
+        let folder = dataFolder ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("APIUsageCard")
+        cache = folder.appendingPathComponent("cache.json")
         if preview {
             creditSchedule=CreditSchedule();creditSchedule.startDay=7;creditSchedule.regularUSD="100"
             snapshot.costs = Record(value: ["USD": Decimal(string: "12.48")!], date: Date(), period: creditSchedule.period().id)
@@ -63,10 +74,18 @@ struct Vault {
             snapshot.weekly = Record(value: [40,75,62,120,85,240,95].enumerated().map { UsagePoint(date: Date().addingTimeInterval(Double($0.offset - 6)*86400), tokens: Int64($0.element)*10000, requests: Int64($0.element)) }, date: Date(), period: nil)
             snapshot.siliconBalance = Record(value: SiliconAmount(amount: 95.20,currency: "CNY"),date: Date(),period: nil)
             snapshot.siliconMonthly = Record(value: SiliconAmount(amount: 4.25,currency: "CNY"),date: Date(),period: SiliconPageReading.currentMonth())
+            gemini = .sample()
+            if CommandLine.arguments.contains("--preview-debit") {
+                gemini.prepaidReference = gemini.balance?.value
+                gemini.grant?.value = GeminiBalance(amount: 0, currency: "JPY")
+                gemini.balance?.value = GeminiBalance(amount: 3000, currency: "JPY")
+            }
             hasOpenAI = true; hasDeepSeek = true
             return
         }
+        if let data=defaults.data(forKey:"openaiCreditSchedule"),let saved=try? JSONDecoder().decode(CreditSchedule.self,from:data),saved.valid {creditSchedule=saved}
         if let d = try? Data(contentsOf: cache), let s = try? JSONDecoder().decode(Snapshot.self, from: d) { snapshot = s }
+        if let d = try? Data(contentsOf: geminiCacheURL), let saved = try? JSONDecoder().decode(GeminiCache.self, from: d) { gemini = saved }
         expireMonth()
     }
     func start() {
@@ -77,6 +96,12 @@ struct Vault {
             catch { errors[p] = error.localizedDescription }
         }
         hasOpenAI = keys["openai"] != nil; hasDeepSeek = keys["deepseek"] != nil
+        loadGoogleConnection()
+        checkStudioImport()
+        studioImportTimer?.invalidate()
+        studioImportTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.checkStudioImport() }
+        }
         SiliconWebLogin.shared.onReading = { [weak self] reading in
             guard let self else { return }
             let record = Record(value: reading.value, date: Date(), period: reading.period)
@@ -129,9 +154,11 @@ struct Vault {
             persist(); onChange?(); message = "连接和缓存已移除"
         } catch { message = error.localizedDescription }
     }
-    func refresh(forceSilicon: Bool = false) async {
+    func refresh(manual: Bool = false) async {
         guard !refreshing, !preview else { return }
-        SiliconWebLogin.shared.syncCurrentBill(force: forceSilicon)
+        checkStudioImport()
+        refreshGoogle(force: manual)
+        SiliconWebLogin.shared.syncCurrentBill(force: manual)
         refreshing = true; defer { refreshing = false; onChange?() }
         expireMonth(); let month = creditSchedule.period(); let revision = generation
         if let key = keys["openai"] {

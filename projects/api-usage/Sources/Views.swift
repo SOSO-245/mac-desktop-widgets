@@ -25,13 +25,14 @@ struct Card: View {
     @AppStorage("brightness") var brightness = -45.0
     @AppStorage("transparency") var transparency = 20.0
     func openProvider(_ p: String) {
+        if p == "gemini" { store.focusGemini = true; settings(); return }
         if p == "siliconflow" { SiliconWebLogin.shared.show(); return }
         let url = p == "openai" ? "https://platform.openai.com/usage" : p == "deepseek" ? "https://platform.deepseek.com/usage" : "https://cloud.siliconflow.cn/"
         NSWorkspace.shared.open(URL(string: url)!)
     }
     var points: [CostPoint] { store.snapshot.costHistory?.value ?? [] }
     var body: some View {
-        VStack(alignment: .leading, spacing: size == "large" ? 12 : 10) {
+        VStack(alignment: .leading, spacing: size == "large" ? 10 : size == "medium" ? 6 : 8) {
             HStack(spacing: 7) {
                 Image(systemName: "chart.bar.xaxis").foregroundStyle(mint)
                 Text("API 用量").font(.system(size: size == "small" ? 14 : 18, weight: .bold))
@@ -43,7 +44,7 @@ struct Card: View {
             else if size == "medium" { medium }
             else { small }
         }
-        .foregroundStyle(.white).padding(size == "small" ? 14 : 20)
+        .foregroundStyle(.white).padding(.horizontal, size == "small" ? 14 : 19).padding(.vertical, size == "medium" ? 10 : size == "small" ? 14 : 16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background {
             ZStack {
@@ -57,85 +58,136 @@ struct Card: View {
         .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).strokeBorder(.white.opacity(0.24), lineWidth: 0.65))
     }
     var large: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 5) {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack { Text("OpenAI").font(.system(size: 13, weight: .semibold)); Spacer(); Text(store.periodLabel+" ↗").font(.system(size: 9)).foregroundStyle(muted) }
-                    HStack(alignment: .firstTextBaseline) {
-                        Text(store.costText).font(.system(size: 27, weight: .medium, design: .rounded)).monospacedDigit().foregroundStyle(mint).minimumScaleFactor(0.6).lineLimit(1)
-                        Spacer(minLength: 4)
-                        Text(store.snapshot.usage.map { compact($0.value.total) + " Token" } ?? "Token —").font(.system(size: 10)).foregroundStyle(muted)
-                    }
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("OpenAI · " + store.periodLabel + " ↗").font(.system(size: 13, weight: .semibold))
+                    Spacer(minLength: 4)
+                    Text(store.costText).font(.system(size: 23, weight: .medium, design: .rounded))
+                        .monospacedDigit().foregroundStyle(mint).lineLimit(1).minimumScaleFactor(0.55)
                 }.contentShape(Rectangle()).onTapGesture { openProvider("openai") }
-                creditSummary
-                UsageBars(store: store, height: 30)
+                HStack {
+                    creditSummary
+                    Spacer(minLength: 2)
+                    Text(store.snapshot.usage.map { compact($0.value.total) + " Token" } ?? "Token —")
+                        .font(.system(size: 10)).foregroundStyle(muted)
+                }
                 stateLine(provider: "openai")
             }
-            Rectangle().fill(.white.opacity(0.13)).frame(height: 0.5)
+            Rectangle().fill(.white.opacity(0.15)).frame(height: 0.5)
+            HStack(alignment: .firstTextBaseline) {
+                Text("Gemini · " + store.geminiTitle + " ↗").font(.system(size: 13, weight: .semibold)).fixedSize()
+                Text(store.geminiDetail).font(.system(size: 9)).foregroundStyle(store.geminiAlert == nil ? muted : geminiBar).lineLimit(1).minimumScaleFactor(0.76)
+                Spacer(minLength: 3)
+                Text(store.geminiPrimary).font(.system(size: 23, weight: .medium, design: .rounded))
+                    .monospacedDigit().foregroundStyle(store.geminiAlert == nil ? geminiBar : .red).lineLimit(1).minimumScaleFactor(0.45)
+            }.contentShape(Rectangle()).onTapGesture { openProvider("gemini") }.help(geminiHelp)
+            UsageBars(store: store, height: 36)
             HStack(alignment: .top, spacing: 14) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("DeepSeek").font(.system(size: 13, weight: .semibold))
-                    Text("余额").font(.system(size: 9)).foregroundStyle(muted)
-                    Text(store.balanceText).font(.system(size: 24, weight: .medium, design: .rounded)).monospacedDigit().foregroundStyle(.cyan).lineLimit(1).minimumScaleFactor(0.6)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("DeepSeek · 余额 ↗").font(.system(size: 12, weight: .semibold))
+                    Text(store.balanceText).font(.system(size: 21, weight: .medium, design: .rounded)).monospacedDigit().foregroundStyle(.cyan).lineLimit(1).minimumScaleFactor(0.52)
                     stateLine(provider: "deepseek")
-                    Spacer(minLength: 5)
-                    Text("本月消耗").font(.system(size: 9)).foregroundStyle(muted)
-                    Text("官网查询 ↗").font(.system(size: 12)).foregroundStyle(muted)
+                    Spacer(minLength: 1)
+                    Text("本月消耗 · 官网查询 ↗").font(.system(size: 10)).foregroundStyle(muted)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .contentShape(Rectangle()).onTapGesture { openProvider("deepseek") }.help("打开 DeepSeek 官网账单")
                 Rectangle().fill(.white.opacity(0.13)).frame(width: 0.5)
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack { Text("硅基流动").font(.system(size: 13, weight: .semibold)); Spacer(minLength: 0); Image(systemName: "arrow.up.right").font(.system(size: 9)).foregroundStyle(.cyan) }
-                    Text("余额").font(.system(size: 9)).foregroundStyle(muted)
-                    Text(store.snapshot.siliconBalance.map { money($0.value.amount,$0.value.currency) } ?? "—").font(.system(size: 24, weight: .medium, design: .rounded)).monospacedDigit().foregroundStyle(.cyan).lineLimit(1).minimumScaleFactor(0.6)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("硅基流动 · 余额 ↗").font(.system(size: 12, weight: .semibold))
+                    Text(store.snapshot.siliconBalance.map { money($0.value.amount,$0.value.currency) } ?? "—").font(.system(size: 21, weight: .medium, design: .rounded)).monospacedDigit().foregroundStyle(.cyan).lineLimit(1).minimumScaleFactor(0.52)
                     HStack(spacing: 4) {
                         Circle().fill(store.snapshot.siliconBalance == nil ? Color.gray : .orange).frame(width: 4,height: 4)
                         Text(store.snapshot.siliconBalance.map { "网页缓存 " + $0.date.formatted(date: .omitted,time: .shortened) } ?? "登录后缓存")
-                    }.font(.system(size: 8)).foregroundStyle(muted)
-                    Spacer(minLength: 5)
-                    Text("本月账单").font(.system(size: 9)).foregroundStyle(muted)
-                    Text(store.siliconCurrentBill.map { money($0.value.amount,$0.value.currency) } ?? "待同步").font(.system(size: 13,weight: .medium)).foregroundStyle(muted).lineLimit(1)
+                    }.font(.system(size: 9)).foregroundStyle(muted)
+                    Spacer(minLength: 1)
+                    Text("本月账单 · " + (store.siliconCurrentBill.map { money($0.value.amount,$0.value.currency) } ?? "待同步"))
+                        .font(.system(size: 10)).foregroundStyle(muted).lineLimit(1)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .contentShape(Rectangle()).onTapGesture { openProvider("siliconflow") }.help("打开硅基流动登录与账单缓存窗口")
             }.frame(maxHeight: .infinity)
             HStack { Circle().fill(store.preview ? .orange : mint).frame(width: 4, height: 4); Text(store.preview ? "示例数据" : store.periodRange); Spacer(); Button("设置连接", action: settings).buttonStyle(.plain).foregroundStyle(.cyan) }.font(.system(size: 9)).foregroundStyle(muted)
         }.frame(maxHeight: .infinity, alignment: .topLeading)
     }
+    private var geminiHelp: String {
+        var lines = [String]()
+        if let g = store.gemini.grant { lines.append("GCP 赠金 " + g.value.displayText + " · " + g.date.formatted()) }
+        if let p = store.gemini.balance { lines.append("预付余额 " + p.value.displayText + " · " + p.date.formatted()) }
+        if let debit = store.gemini.prepaidDecrease { lines.append("负数代表预付余额较基准减少 " + debit.displayText) }
+        if let alert = store.geminiAlert { lines.append(alert + "，请先核对账单再继续调用") }
+        lines.append("点击查看 Google 余额与 Token 同步设置")
+        return lines.joined(separator: "\n")
+    }
+
+    private func metric(_ label: String, _ value: String, color: Color, provider: String, help: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 3) {
+            Text(label + " ↗").font(.system(size: 9, weight: .medium)).foregroundStyle(muted).fixedSize()
+            Spacer(minLength: 1)
+            Text(value).font(.system(size: 17, weight: .medium, design: .rounded))
+                .monospacedDigit().foregroundStyle(color).minimumScaleFactor(0.48).lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, minHeight: 21).contentShape(Rectangle())
+        .onTapGesture { openProvider(provider) }.help(help)
+    }
     var medium: some View {
-        HStack(alignment: .top, spacing: 16) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("OpenAI · "+store.periodLabel+" ↗").foregroundStyle(muted).font(.system(size: 10))
-                Text(store.costText).font(.system(size: 25, weight: .medium, design: .rounded)).monospacedDigit().foregroundStyle(mint).minimumScaleFactor(0.5).lineLimit(1).onTapGesture { openProvider("openai") }
-                creditSummary
-                UsageBars(store: store, height: 19)
-            }.frame(maxWidth: .infinity, alignment: .leading)
-            VStack(alignment: .trailing, spacing: 4) {
-                VStack(alignment: .trailing, spacing: 1) {
-                    Text("DeepSeek · 余额 ↗").foregroundStyle(muted).font(.system(size: 9))
-                    Text(store.balanceText).font(.system(size: 20, weight: .medium, design: .rounded)).monospacedDigit().foregroundStyle(.cyan).minimumScaleFactor(0.5).lineLimit(1).fixedSize(horizontal: false, vertical: true).frame(height: 24)
-                }.frame(maxWidth: .infinity, alignment: .trailing).contentShape(Rectangle()).onTapGesture { openProvider("deepseek") }.help("点击查看 DeepSeek 官方账单")
-                Rectangle().fill(.white.opacity(0.13)).frame(height: 0.5)
-                VStack(alignment: .trailing, spacing: 1) {
-                    Text("硅基流动 · 网页缓存 ↗").foregroundStyle(muted).font(.system(size: 9))
-                    Text(store.snapshot.siliconBalance.map { money($0.value.amount,$0.value.currency) } ?? "登录后缓存").font(.system(size: 20, weight: .medium, design: .rounded)).monospacedDigit().foregroundStyle(.cyan).minimumScaleFactor(0.5).lineLimit(1).fixedSize(horizontal: false, vertical: true).frame(height: 24)
-                    Text(store.siliconCurrentBill.map { money($0.value.amount,$0.value.currency) + " · 本月" } ?? "本月账单待同步").font(.system(size: 8)).foregroundStyle(muted).lineLimit(1)
-                }.frame(maxWidth: .infinity, alignment: .trailing).contentShape(Rectangle()).onTapGesture { openProvider("siliconflow") }.help("打开登录与账单同步窗口")
-            }.frame(maxWidth: .infinity, alignment: .trailing)
+        VStack(spacing: 6) {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 1) {
+                    metric("OpenAI 消耗", store.costText, color: mint, provider: "openai", help: "OpenAI " + store.periodLabel + " · 点击查看官方用量")
+                    if store.allowanceText != nil { creditSummary }
+                    else { stateLine(provider: "openai") }
+                    Spacer(minLength: 2)
+                    metric(store.gemini.grant == nil ? "Gemini 预付" : "Gemini 赠金", store.geminiPrimary, color: store.geminiAlert == nil ? geminiBar : .red, provider: "gemini", help: geminiHelp)
+                    Text(store.geminiDetail).font(.system(size: 8)).foregroundStyle(store.geminiAlert == nil ? muted : geminiBar).lineLimit(1).minimumScaleFactor(0.72)
+                        .onTapGesture { openProvider("gemini") }.help(geminiHelp)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                Rectangle().fill(.white.opacity(0.16)).frame(width: 0.6)
+                VStack(alignment: .leading, spacing: 1) {
+                    metric("DeepSeek 余额", store.balanceText, color: .cyan, provider: "deepseek", help: "点击查看 DeepSeek 官方账单")
+                    stateLine(provider: "deepseek")
+                    Spacer(minLength: 2)
+                    metric("硅基流动 余额", store.snapshot.siliconBalance.map { money($0.value.amount, $0.value.currency) } ?? "—",
+                           color: .cyan, provider: "siliconflow", help: "打开硅基流动官网与账单同步窗口")
+                    Text(store.siliconCurrentBill.map { "网页缓存 · 本月 " + money($0.value.amount, $0.value.currency) } ??
+                         (store.snapshot.siliconBalance == nil ? "登录后缓存" : "网页缓存 · 本月账单待同步"))
+                        .font(.system(size: 8)).foregroundStyle(muted).minimumScaleFactor(0.75).lineLimit(1)
+                        .onTapGesture { openProvider("siliconflow") }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(height: 69)
+            UsageBars(store: store, height: 25)
         }
     }
+
     var small: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(selection == "deepseek" ? "DeepSeek · 余额 ↗" : selection == "tokens" ? "OpenAI · 本期 Token ↗" : "OpenAI · "+store.periodLabel+" ↗").font(.system(size: 9)).foregroundStyle(muted)
-            Text(selection == "deepseek" ? store.balanceText : selection == "tokens" ? (store.snapshot.usage.map { compact($0.value.total) } ?? "—") : store.costText).font(.system(size: 27, weight: .medium, design: .rounded)).foregroundStyle(mint).lineLimit(1).minimumScaleFactor(0.3).onTapGesture { openProvider(selection == "deepseek" ? "deepseek" : "openai") }
-            if selection != "deepseek" { creditSummary;UsageBars(store: store, height: 18) }
-            else { Text("本月消耗 · 官网查询").font(.system(size: 9)).foregroundStyle(muted).onTapGesture { openProvider("deepseek") } }
+        let google = selection == "gemini"
+        let deep = selection == "deepseek"
+        let provider = google ? "gemini" : deep ? "deepseek" : "openai"
+        let title = google ? "Gemini · " + store.geminiTitle : deep ? "DeepSeek · 余额" : selection == "tokens" ? "OpenAI · 本期 Token" : "OpenAI · " + store.periodLabel
+        let value = google ? store.geminiPrimary : deep ? store.balanceText : selection == "tokens" ? (store.snapshot.usage.map { compact($0.value.total) } ?? "—") : store.costText
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(title + " ↗").font(.system(size: 9)).foregroundStyle(muted)
+            Text(value).font(.system(size: 25, weight: .medium, design: .rounded))
+                .foregroundStyle(google ? (store.geminiAlert == nil ? geminiBar : .red) : mint).lineLimit(1).minimumScaleFactor(0.3)
+                .onTapGesture { openProvider(provider) }
+            if deep {
+                Text("本月消耗 · 官网查询").font(.system(size: 9)).foregroundStyle(muted).onTapGesture { openProvider("deepseek") }
+            } else {
+                if google {
+                    Text(store.geminiDetail).font(.system(size: 8)).foregroundStyle(store.geminiAlert == nil ? muted : geminiBar).lineLimit(1).minimumScaleFactor(0.7)
+                        .onTapGesture { openProvider("gemini") }.help(geminiHelp)
+                } else { creditSummary }
+                UsageBars(store: store, height: 21, narrow: true)
+            }
             Spacer(minLength: 0)
-            Text(store.preview ? "示例数据" : "点击查看官方账单").font(.system(size: 8)).foregroundStyle(muted)
+            Text(store.preview ? "示例数据" : google ? "点击核对赠金与预付" : "点击查看官方账单")
+                .font(.system(size: 8)).foregroundStyle(muted).onTapGesture { openProvider(provider) }
         }
     }
     @ViewBuilder var creditSummary:some View {
         if let allowance=store.allowanceText {
-            Text("额度 "+allowance+" · 估算余 "+(store.estimateText ?? "—"))
+            let period = String(store.periodLabel.prefix(2))
+            let remaining = store.estimateText ?? "—"
+            Text("\(period)额度 \(allowance) · 估算余 \(remaining)")
                 .font(.system(size:8)).foregroundStyle(muted).lineLimit(1).minimumScaleFactor(0.7)
                 .help("手动额度减去本期官方费用，非官方账户余额；不计算其他余额、退款或抵扣规则。项目筛选时不估算。")
         }
@@ -173,10 +225,11 @@ struct SettingsPanel: View {
     @AppStorage("locked") private var locked = true
     @State private var login = SMAppService.mainApp.status == .enabled
     var body: some View {
+        ScrollViewReader { reader in
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 Text("API 用量卡片").font(.largeTitle.bold())
-                Text("OpenAI 官方 API · DeepSeek · 硅基流动国内站").foregroundStyle(.secondary)
+                Text("OpenAI · Google Gemini · DeepSeek · 硅基流动国内站").foregroundStyle(.secondary)
                 GroupBox("OpenAI · 组织 API 统计") {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("读取自选周期费用和文本生成 Token / 请求数（UTC 日统计）。需要组织 Admin Key；不读取 ChatGPT 或 Codex 订阅套餐。余额暂无官方公开接口。").font(.callout).foregroundStyle(.secondary)
@@ -218,9 +271,12 @@ struct SettingsPanel: View {
                             Text("用量最后成功：\(r.date.formatted())").font(.caption).foregroundStyle(.secondary)
                         }
                         if let r = store.snapshot.costs { Text("费用最后成功：\(r.date.formatted())").font(.caption).foregroundStyle(.secondary) }
-                        UsageBars(store: store, height: 72)
                         errorText(["openai", "costs", "usage", "history24", "history7"])
                     }.padding(10)
+                }
+                GeminiSettings(store: store).id("google")
+                GroupBox("Token 用量对比") {
+                    UsageBars(store: store, height: 78).padding(10)
                 }
                 GroupBox("DeepSeek · API 余额") {
                     VStack(alignment: .leading, spacing: 10) {
@@ -251,7 +307,7 @@ struct SettingsPanel: View {
                     VStack(alignment: .leading, spacing: 12) {
                         Picker("自动刷新", selection: $interval) { ForEach([1,5,15,30], id: \.self) { Text("\($0) 分钟").tag($0) } }.onChange(of: interval) { _, _ in store.schedule() }
                         Picker("桌面卡片", selection: $size) { Text("小号").tag("small"); Text("中号").tag("medium"); Text("大号").tag("large") }.pickerStyle(.segmented)
-                        Picker("菜单栏 / 小号卡片指标", selection: $selection) { Text("OpenAI 本期费用").tag("openai"); Text("DeepSeek 余额").tag("deepseek"); Text("OpenAI 本期 Token").tag("tokens") }
+                        Picker("菜单栏 / 小号卡片指标", selection: $selection) { Text("OpenAI 本期费用").tag("openai"); Text("Gemini 赠金 / 预付").tag("gemini"); Text("DeepSeek 余额").tag("deepseek"); Text("OpenAI 本期 Token").tag("tokens") }
                         Picker("菜单栏颜色", selection: $menuColor) { Text("荧光绿").tag("mint"); Text("青色").tag("cyan"); Text("粉红").tag("pink"); Text("白色").tag("white") }
                         Toggle("显示菜单栏图标", isOn: $menuIcon)
                         Toggle("毛玻璃背景", isOn: $glass)
@@ -267,11 +323,20 @@ struct SettingsPanel: View {
                     }.padding(10)
                 }
                 GroupBox("软件更新") { AppUpdater.shared.settingsContent.padding(10) }
-                HStack { Button(store.refreshing ? "正在刷新…" : "刷新全部") { Task { await store.refresh(forceSilicon: true) } }.disabled(store.refreshing); Text(store.message).foregroundStyle(.secondary) }
+                HStack { Button(store.refreshing ? "正在刷新…" : "刷新全部") { Task { await store.refresh(manual: true) } }.disabled(store.refreshing); Text(store.message).foregroundStyle(.secondary) }
                 Text("密钥仅保存在本机钥匙串。只读统计，不发起模型调用。缓存数据可能滞后，以平台账单为准。").font(.caption).foregroundStyle(.secondary)
             }.padding(26)
         }.frame(width: 660, height: 740)
-        .onAppear {creditDraft=store.creditSchedule}
+        .onAppear {
+            creditDraft = store.creditSchedule
+            if store.focusGemini {
+                DispatchQueue.main.async { reader.scrollTo("google", anchor: .top); store.focusGemini = false }
+            }
+        }
+        .onChange(of: store.focusGemini) { _, focus in
+            if focus { reader.scrollTo("google", anchor: .top); store.focusGemini = false }
+        }
+        }
         .onChange(of: size) { _, _ in changed() }.onChange(of: desktopVisible) { _, _ in changed() }
         .onChange(of: selection) { _, _ in changed() }.onChange(of: locked) { _, _ in changed() }
         .onChange(of: menuIcon) { _, _ in changed() }.onChange(of: menuColor) { _, _ in changed() }

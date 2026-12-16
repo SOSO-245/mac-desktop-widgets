@@ -24,3 +24,19 @@ with tempfile.TemporaryDirectory(prefix='api-billing-period-tests-') as d:
     exe=Path(d)/'tests'
     subprocess.run(['xcrun','swiftc','-parse-as-library',str(r/'Sources/Core.swift'),str(r/'Sources/SiliconReading.swift'),str(r/'Tests/BillingPeriodTests.swift'),'-o',str(exe)],check=True)
     subprocess.run([str(exe)],check=True)
+
+# Explicit test sources. Every HTTP test uses a stub session. Store tests use
+# a temporary data folder and never start an application or read the keychain.
+for suite, sources in [
+    ("GeminiBalance", ["GeminiBalance"]),
+    ("GoogleOAuth", ["GoogleOAuth"]),
+    ("GoogleMonitoring", ["GoogleMonitoring"]),
+    ("GeminiIntegration", ["GeminiBalance", "GoogleOAuth", "GoogleMonitoring",
+                            "GeminiStore", "Store", "UsageWindow", "SiliconWebLogin"]),
+]:
+    with tempfile.TemporaryDirectory(prefix='api-gemini-tests-') as d:
+        exe = Path(d) / 'tests'
+        files = [r/'Sources'/(name+'.swift') for name in ['Core', 'SiliconReading', *sources]]
+        subprocess.run(['xcrun','swiftc','-parse-as-library', *files,
+                        r/'Tests'/(suite+'Tests.swift'), '-o',exe], check=True)
+        subprocess.run([exe], check=True, timeout=30)

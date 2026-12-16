@@ -2,7 +2,7 @@ from pathlib import Path
 import subprocess, tempfile, plistlib, datetime, shutil
 import updater_build
 root=Path(__file__).resolve().parent
-version='1.4.3'
+version='1.5.2'
 stage=Path(tempfile.mkdtemp(prefix='api-usage-build-'))
 app=stage/'API用量卡片.app'; contents=app/'Contents'; binary=contents/'MacOS'; res=contents/'Resources'
 binary.mkdir(parents=True); res.mkdir()

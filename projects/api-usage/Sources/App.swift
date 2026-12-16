@@ -5,7 +5,7 @@ final class CardPanel: NSPanel {
     var dragEnabled = false
     override func sendEvent(_ event: NSEvent) {
         if dragEnabled, event.type == .leftMouseDown, event.window === self,
-           event.locationInWindow.y > frame.height - 46,
+           event.locationInWindow.y > frame.height - (frame.height > 200 ? 46 : 36),
            event.locationInWindow.x < frame.width - 66 {
             let previousOrigin = frame.origin
             performDrag(with: event)
@@ -63,7 +63,7 @@ final class APIHostingView: NSHostingView<Card> {
         AppUpdater.shared.beforeShowingUpdate = { [weak self] in self?.closePopover() }
         AppUpdater.shared.attach(to: status)
         store.start(); updateStatus()
-        if !store.hasOpenAI && !store.hasDeepSeek { showSettings() }
+        if !store.hasOpenAI && !store.hasDeepSeek && store.gemini.balance == nil && store.gemini.grant == nil && store.googleConnection == nil { showSettings() }
     }
     func panel() -> CardPanel {
         let p = CardPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -73,7 +73,7 @@ final class APIHostingView: NSHostingView<Card> {
     }
     func dimensions(_ size: String) -> NSSize { size == "small" ? NSSize(width: 164, height: 164) : size == "medium" ? NSSize(width: 344, height: 164) : NSSize(width: 344, height: 344) }
     func card(_ size: String, desktop: Bool) -> Card {
-        Card(store: store, size: size, desktop: desktop, refresh: { [weak self] in Task { await self?.store.refresh(forceSilicon: true) } }, lock: { [weak self] in guard let self else { return }; self.d.set(!self.d.bool(forKey: "locked"), forKey: "locked"); self.apply() }, settings: { [weak self] in self?.showSettings() })
+        Card(store: store, size: size, desktop: desktop, refresh: { [weak self] in Task { await self?.store.refresh(manual: true) } }, lock: { [weak self] in guard let self else { return }; self.d.set(!self.d.bool(forKey: "locked"), forKey: "locked"); self.apply() }, settings: { [weak self] in self?.showSettings() })
     }
     func apply() {
         guard desktop != nil else { return }
@@ -93,7 +93,7 @@ final class APIHostingView: NSHostingView<Card> {
     func updateStatus() {
         guard let b = status?.button else { return }
         let selection = d.string(forKey: "selection") ?? "openai"
-        let title = selection == "deepseek" ? "DeepSeek · " + store.balanceText : selection == "tokens" ? "API · " + (store.snapshot.usage.map { compact($0.value.total) + " Token" } ?? "—") : "API · " + store.costText
+        let title = selection == "gemini" ? "Gemini " + store.geminiTitle + " " + store.geminiPrimary : selection == "deepseek" ? "DeepSeek · " + store.balanceText : selection == "tokens" ? "API · " + (store.snapshot.usage.map { compact($0.value.total) + " Token" } ?? "—") : "API · " + store.costText
         let color: NSColor = d.string(forKey: "menuColor") == "pink" ? .systemPink : d.string(forKey: "menuColor") == "cyan" ? .systemCyan : d.string(forKey: "menuColor") == "white" ? .white : NSColor(red: 0.35, green: 1, blue: 0.77, alpha: 1)
         b.attributedTitle = NSAttributedString(string: title, attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: color])
         b.image = d.bool(forKey: "menuIcon") ? NSImage(systemSymbolName: "chart.bar.xaxis", accessibilityDescription: "API 用量") : nil
@@ -133,7 +133,7 @@ final class APIHostingView: NSHostingView<Card> {
     }
     @objc func settingsAction() { showSettings() }
     @objc func toggleDesktop() { d.set(!d.bool(forKey: "desktopVisible"), forKey: "desktopVisible"); apply() }
-    @objc func refreshAction() { Task { await store.refresh(forceSilicon: true) } }
+    @objc func refreshAction() { Task { await store.refresh(manual: true) } }
     @objc func quitAction() { NSApp.terminate(nil) }
     func showSettings() {
         closePopover()

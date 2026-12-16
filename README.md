@@ -1,7 +1,15 @@
 # Mac Desktop Widgets & Cards
 
-六款中文原生 Mac 桌面工具及桌面工具箱：家庭概览、万年历、Codex 重置、VPN 实时卡片、Nikki 实时卡片、Mac 实时监测。SwiftUI / AppKit / WidgetKit，macOS 14 及以上。
+七款中文原生 Mac 桌面工具及桌面工具箱，涵盖家庭概览、万年历、Codex 重置、API 用量、VPN 实时卡片、Nikki 实时卡片和 Mac 实时监测。SwiftUI / AppKit / WidgetKit，macOS 14 及以上。
 
+
+## API 用量卡片 1.5.2 · 2026.12.16
+
+[使用说明与示例](projects/api-usage) · [下载页面](https://github.com/SOSO-245/mac-desktop-widgets/releases)
+
+- Gemini 分列显示可用 GCP 赠金和实际预付余额。赠金用尽后，红色负数表示预付余额相对基准减少的金额。
+- 紫色 OpenAI 与橙色 Gemini 柱并列显示 24 小时或 7 天的 Token 用量。Google 用量授权为可选项，仅请求 Cloud Monitoring 只读权限。
+- 可手动录入余额，也可用随源码提供的脚本导入已核对的日元余额。自动查询账单需要自行配置，低余额提示不会拦截请求。
 
 ## 全套一致性更新与工具箱 1.2.2 · 2026.12.10
 
@@ -34,7 +42,7 @@
 | [家庭概览](projects/home-overview) | 2.4.7 | HA 家庭状态、实时功率、水面角色、11 月冬装和生日天气互动 | 应用＋实时卡片＋三尺寸小组件 | Apple Silicon |
 | [万年历](projects/lunar-calendar) | 1.5.2 | 农历、节假日、生日、重复日程、天气、iCloud 文件夹同步；统一开机启动与设置 | 应用＋实时卡片＋三尺寸小组件 | Apple Silicon / Intel |
 | [Codex 重置](projects/codex-resets) | 1.5.4 | Codex / Antigravity 双平台重置公告、全预告状态栏变色倒计时、同色电纹与联动（含手机版 1.2.3） | 应用＋实时卡片＋三尺寸小组件 | Apple Silicon / Intel |
-| [API 用量卡片](projects/api-usage) | 1.4.3 | OpenAI 组织费用与 Token、DeepSeek 余额、硅基流动本月账单自动同步 | 应用＋实时卡片 | Apple Silicon |
+| [API 用量卡片](projects/api-usage) | 1.5.2 | OpenAI 费用、OpenAI 与 Gemini 双色用量图、Gemini 赠金与预付余额、DeepSeek 余额、硅基流动月账单 | 应用＋实时卡片 | Apple Silicon |
 | [VPN 实时卡片](projects/vpn-card) | 1.4.8 | FlClash / Shadowrocket 套餐、双向流量曲线、节点选择与测速；统一开机启动与设置 | 可拖动桌面卡片 | Apple Silicon / Intel |
 | [Nikki 实时卡片](projects/nikki-card) | 1.4.4 | 旁路由流量、套餐、站点延迟、策略组/节点切换；统一开机启动、连接与显示设置 | 实时卡片＋三尺寸小组件 | Apple Silicon / Intel |
 | [Mac 实时监测](projects/mac-vitals) | 1.3.7 | 系统功率估算、CPU、内存、温度、物理网卡网速、小鸭冬装与统一开机启动 | 实时卡片＋三尺寸小组件 | Apple Silicon |

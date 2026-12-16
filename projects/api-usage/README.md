@@ -1,28 +1,76 @@
-# API 用量卡片
+# API 用量卡片 1.5.2
 
-独立的原生 macOS API 监测工具，沿用现有深蓝紫毛玻璃桌面卡片。仅监测 API，不读取 ChatGPT/Codex 订阅或本机会话。
+在 Mac 桌面查看 OpenAI 本期费用、Gemini 赠金与预付余额、DeepSeek 余额和硅基流动账单。底部用紫色和橙色并列展示 OpenAI 与 Gemini 的 Token 用量。每个平台都可以单独配置。
 
-## 数据范围
-- OpenAI：组织 Admin Key 查询本月费用及Responses / Chat Completions 输入/输出 Token、请求数（UTC 月份）；费用与用量独立刷新。无公开余额接口，不把预算当余额。
-- DeepSeek：普通 API Key 查询账户余额、充值余额和赠送余额；按币种分别显示。历史调用用量未接入。
-- 硅基流动国内站：旧余额接口下线，显示明确状态与官方控制台入口，不采集浏览器登录信息、不向失效端点发送密钥。
+<p>
+  <img src="Assets/Previews/gemini-sample.png" width="344" alt="模拟数据，Gemini 赠金和预付余额分别显示，底部是双色 Token 柱状图">
+  <img src="Assets/Previews/debit-sample.png" width="344" alt="模拟数据，赠金归零后，红色负数表示已动用的预付款">
+</p>
 
-## 目录与交付
-Sources/Core.swift 为接口和模型，Store.swift 为钥匙串/缓存/刷新，Views.swift 为卡片和设置，App.swift 为菜单栏及桌面窗口。Assets 为原创代码绘制图标。
-`python3 build.py` 构建 Apple Silicon macOS 14+ 应用和 ZIP。`python3 test.py` 运行隔离接口测试。解压 `交付/API用量卡片-1.1.0-macOS.zip`，将应用放入「应用程序」后打开。软件内填写密钥；默认每 5 分钟刷新，可选择 1/5/15/30 分钟。没有系统维护定时任务。
+上图均为模拟数据。**Gemini 金额需要自行核对和更新。Google 授权只用于 Token 柱状图。** 卡片不会拦截模型请求，也不会在赠金耗尽时自动停用 API。
 
-## 注意要点
-只调用只读统计 GET，不发送付费模型请求。密钥只存本应用钥匙串，不写配置、缓存、日志、源码和安装包。仅允许官方 HTTPS 主机且拒绝重定向；只读取用户在本应用保存的凭据。不自动发现其他软件密钥。缓存失败时保留成功数据并标注时间。月份切换不沿用上月数据。不同币种不相加，缓存 Token 不重复计算。
-设置窗口支持保存密钥/删除连接、卡片尺寸与锁定、透明度、菜单栏指标、登录启动。默认不启用登录启动。没有 WidgetKit 扩展；桌面卡片不受系统小组件刷新调度限制。
+## 安装与入口
 
-## 参考
-参考 CodexBar 的数据分层、OpenUsage 的余额能力边界；未复制第三方实现。
-- https://github.com/steipete/CodexBar/blob/main/docs/openai.md
-- https://github.com/janekbaraniewski/openusage
-- https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/usage/methods/costs
-- https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/usage/methods/completions
-- https://api-docs.deepseek.com/api/get-user-balance/
-- https://docs.siliconflow.cn/docs/release-notes/overview
+适用于 Apple 芯片 Mac 和 macOS 14 及以上版本。到 [Releases](https://github.com/SOSO-245/mac-desktop-widgets/releases) 下载标有 API 用量卡片 1.5.2 的 `api-usage-macos.zip`，解压后将应用拖入「应用程序」并打开。首次启动说明见[仓库安装指南](../../README.md#安装)。
+
+右键点击菜单栏图标，选择「设置与 API 连接…」。点击桌面卡片的 Gemini 金额也能打开对应设置。小号卡片和菜单栏可在「菜单栏 / 小号卡片指标」中选择「Gemini 赠金 / 预付」。桌面卡片由应用直接显示，退出应用后停止刷新。
+
+## 查看 Gemini 赠金与预付款
+
+1. 打开 [AI Studio 账单](https://aistudio.google.com/billing)，确认结算账户和预付费方案。分别核对「符合条件的 GCP 赠金」和「预付余额」。多个项目可能共用一个结算账户。
+2. 在「Google Gemini · AI Studio」里为每笔金额选择官网原币种，单独输入或点「粘贴金额」，再分别点「保存赠金」「保存预付」。未查到赠金时请留空，只有确认用尽时才填 0。
+3. 只录入预付余额时，卡片主数字显示预付。录入赠金后，主数字优先显示赠金，下方另列预付余额。鼠标悬停可查看两笔金额各自的更新时间。消费、充值、退款或切换结算账户后，请重新核对两笔金额。
+
+### 红色负数怎么看
+
+[Google 的计费规则](https://ai.google.dev/gemini-api/docs/billing#cloud-credits-prepay)要求预付账户有正余额，符合条件的 GCP 赠金才会优先抵扣。卡片用**预付基准**标记随后动用了多少预付款。
+
+- 首次从本地导入文件同时读到完整、同币种的赠金和正数预付余额时，卡片自动记下该笔预付余额。分开手动录入时，核实后点「以当前预付为新基准」。后续读数不会自动抬高基准，充值或切换账户后可重新设定。
+- 当赠金为 0、预付余额低于基准，且三者币种一致时，卡片用红色负数显示相对基准减少的金额。差额最多计到基准全额。下方仍显示最近录入的预付余额。
+- 模拟示例中，基准为 JP¥3,200，赠金用尽后预付还剩 JP¥3,000，主数字显示 **−JP¥200**，表示预付余额减少了 200 日元。实际扣费原因请查看官网交易记录。
+
+**提醒范围**　日元赠金大于 0 且不超过 JP¥1,000 时，卡片提示「赠金不足」。另外还会根据读数提示「赠金已用尽」「预付已用尽」或「已动用预付」。这些提示只随本地读数变化。官网入账和本地更新都有延迟，提醒无法保证在首次扣减预付款前出现。需要控制开支时，请提前核对官网并预留余量。[AI Studio 月度支出上限](https://ai.google.dev/gemini-api/docs/billing#project-spend-caps)也可能延迟生效。
+
+### 可选的日元批量录入
+
+源码目录提供独立的 [导入官网余额.py](导入官网余额.py)。它将两笔已核实的日元金额和提交时间写入本机文件，一次运行只写一次。**公开安装包不含 Codex 定时任务，也不会每 15 分钟登录 Google 查账。** 普通用户可以直接使用上面的手动录入方式。
+
+- 在脚本所在目录执行 `python3 导入官网余额.py --help` 查看参数。`--grant-jpy` 填符合条件的 GCP 赠金，`--prepaid-jpy` 填预付余额。两项都必填，只接受非负日元数字，去掉单位与千位逗号。
+- 应用启动、手动刷新和运行期间约每分钟检查一次本地文件，仅接收比两笔现有记录都新的完整读数。提交时请核对结算账户，文件不包含账户信息，卡片无法自动识别换户。
+- 脚本不访问网页。设置中的「官网读取」指由这份文件导入的金额，时间为写入时间。超过 35 分钟的文件读数在卡片时间栏显示「待核对」。选用其他币种时，请用设置里的手动录入。
+
+## 连接 Gemini 的橙色柱状图
+
+只看余额可以跳过本节。用量按 Google Cloud 项目统计，同一项目的多个 API Key 可能合并计数。
+
+1. 在 [AI Studio 项目页](https://aistudio.google.com/projects) 确认目标项目的 ID 或项目号，检查 [Cloud Monitoring API](https://console.cloud.google.com/apis/library/monitoring.googleapis.com) 已启用，登录账号有 [Monitoring Viewer 等只读权限](https://docs.cloud.google.com/monitoring/access-control)。
+2. 从 [Google Auth Platform](https://console.cloud.google.com/auth/clients) 下载自己创建的「桌面应用」OAuth 客户端 JSON。请勿选择服务账号私钥或填写 Gemini API Key。外部应用处于 Testing 模式时，先将登录账号加入测试用户列表，刷新令牌[通常 7 天后过期](https://developers.google.com/identity/protocols/oauth2#expiration)，届时需要重新授权。
+3. 在卡片设置的「Token 趋势」填入项目 ID 或项目号，点「选择 JSON 并授权…」，在系统浏览器确认只读权限 `monitoring.read`。返回设置查看「用量最后同步」。自动同步间隔至少约 5 分钟，也可点「立即同步」。
+4. 「断开连接」会删除本机的 Google 用量授权和趋势，保留赠金、预付余额与基准。需要撤销云端授权时，前往 [Google 账号连接管理](https://myaccount.google.com/connections)。
+
+**读图**　紫色为 OpenAI，橙色为 Gemini，共用纵轴。点击「24小时 / 7天」可切换按小时或按天的统计，按 UTC 对齐并包含当前时段。切换只读缓存。悬停查看具体值，「无统计」表示该时段缺少读数。出现感叹号时，请在设置中查看同步状态。
+
+Gemini 取自 [Cloud Monitoring 的 GenerateContent 指标](https://docs.cloud.google.com/monitoring/api/metrics_gcp_d_h#generativelanguage)，合计分档输入配额使用量和输出 Token。相同模型、时段及其他维度下多条配额限制取最大值，计数不一致或只收到输入、输出其中一项时会提示。图表仅反映项目已上报的用量，无法据此计算账单或余额。
+
+## 其他平台
+
+| 平台 | 连接与数据 |
+| --- | --- |
+| OpenAI | 用组织 Admin Key 分别读取[费用](https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/usage/methods/costs)和 [Responses / Chat Completions 用量](https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/usage/methods/completions)。输入 Token 已含缓存。可自定义 UTC 统计周期和到账额度，「估算余」按手动额度减本期费用计算。 |
+| DeepSeek | 用普通 API Key 查询[账户余额](https://api-docs.deepseek.com/api/get-user-balance/)，按币种分列，历史用量请到官网查看。 |
+| 硅基流动国内站 | 在应用的官网登录窗口登录并保存会话。余额可手动缓存，应用启动及运行期间约每 30 分钟核对北京时间的本月账单。 |
+
+## 数据与构建
+
+应用不会发起付费模型调用，也不会读取 ChatGPT 或 Codex 的订阅和会话。凭据保存在本机钥匙串，费用、余额和用量缓存留在本机。详情见[数据与权限](../../docs/PRIVACY.md)。
+
+在本目录运行 `python3 test.py` 执行隔离测试，运行 `python3 build.py` 构建应用与 ZIP。余额逻辑见 [GeminiStore.swift](Sources/GeminiStore.swift)，用量读取见 [GoogleMonitoring.swift](Sources/GoogleMonitoring.swift)，双色图见 [UsageBars.swift](Sources/UsageBars.swift)。
+
+设计参考 [CodexBar](https://github.com/steipete/CodexBar/blob/main/docs/openai.md) 的数据分层和 [OpenUsage](https://github.com/janekbaraniewski/openusage) 的余额能力边界。硅基流动接口变更见[官方更新记录](https://docs.siliconflow.cn/docs/release-notes/overview)。
+
+---
+
+以下为历史版本记录。当前功能与配置请以上方 1.5.2 说明为准。
 
 ## 1.0.0 交付状态（2026-10-30）
 - 已生成 Apple Silicon / macOS 14+ 应用和 ZIP；本机启动、设置窗口和中/大号切换已验证。
