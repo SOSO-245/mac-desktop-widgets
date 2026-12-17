@@ -1,6 +1,10 @@
 # 软件更新
 
-## 2026-12-17 公开发行核验
+## 2026-12-17 新版
+
+[八款独立安装包](https://github.com/SOSO-245/mac-desktop-widgets/releases/tag/v2026.12.17-r1)都提升了版本号和构建号。七款采用套件更新密钥。API 用量卡片 1.5.5 使用独立密钥，签名清单同步前请从发行页手动下载。安装包未经过 Apple 公证。原有软件内更新继续验证签名。实际可用版本由当前在线清单决定。
+
+## 2026-12-17 发版前历史核验
 
 按 [main 的 b23879e](https://github.com/SOSO-245/mac-desktop-widgets/commit/b23879e554602bace34da4d83fd15ec51f1c0376) 和各应用最近发布的稳定版 ZIP 核对，8 份现有 Sparkle 清单及所指安装包均通过 Ed25519 验签。下列 7 个新安装包已公开，软件内更新仍指向旧版。可从表中相应发行页手动下载。
 
@@ -36,7 +40,7 @@ python3 -B scripts/release_preflight.py
 
 ## 用户设置
 
-API 用量卡片 1.5.4 可从 [GitHub Release](https://github.com/SOSO-245/mac-desktop-widgets/releases/tag/v2026.12.16-api2) 下载。菜单栏右键 → 设置与 API 连接 → 软件更新，可检查独立的签名更新清单。应用默认每天检查一次。若清单尚未包含此版本，请下载对应安装包并退出旧版后替换。Google 用量同步与软件更新相互独立。
+API 用量卡片 1.5.5 可从 [GitHub Release](https://github.com/SOSO-245/mac-desktop-widgets/releases/tag/v2026.12.17-r1) 下载。菜单栏右键 → 设置与 API 连接 → 软件更新，可检查独立的签名更新清单。应用默认每天检查一次。若清单尚未包含此版本，请下载对应安装包并退出旧版后替换。Google 用量同步与软件更新相互独立。
 
 其他 Mac 卡片从菜单栏“设置…”进入“软件更新”或“更新与版本”页。默认每天自动检查；有新版本时出现绿色小点，不抢焦点。可手动检查，也可勾选“自动下载并在退出时安装”；自动安装默认关闭。应用须运行且可访问 GitHub，休眠和网络不可用会延后，不添加维护定时任务。
 

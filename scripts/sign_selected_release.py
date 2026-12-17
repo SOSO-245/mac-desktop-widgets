@@ -32,15 +32,7 @@ with tempfile.TemporaryDirectory() as temp:
  for row,zpath in feeds:
   slug=row['project'];rss=ET.Element('rss',{'version':'2.0'});ch=ET.SubElement(rss,'channel');ET.SubElement(ch,'title').text=slug+' 软件更新';i=ET.SubElement(ch,'item');ET.SubElement(i,'title').text=row['version']
   for k,v in [('version',row['build']),('shortVersionString',row['version']),('minimumSystemVersion','14.0')]:ET.SubElement(i,'{'+NS+'}'+k).text=v
-  ET.SubElement(i,'description').text={
-      'vpn-card':'补充桌面工具箱统一开机启动桥接支持；保留双范围曲线，不切换节点或代理。',
-      'nikki-card':'补充桌面工具箱统一开机启动桥接支持与无 Xcode 构建，保留测速与策略组选择。',
-      'codex-resets':'修复 Mac 直接打开桌面卡片时催重置爱心累计数可能停在「—」的问题。恢复上次选中的平台后立即连接实时计数，读屏也能读出数值。手机版继续使用 1.2.3。',
-      'lunar-calendar':'补充桌面工具箱统一开机启动桥接支持、气象预报源与无 Xcode 构建。',
-      'mac-vitals':'11 月冬装视觉主题并补充桌面工具箱统一开机启动桥接支持。',
-      'desktop-toolbox':'新增「软件管理」与统一开机启动管理、优先语义化版本比较并升级通用二进制。',
-      'home-overview':'11 月冬装视觉主题（脱敏公开版）。',
-  }[slug]
+  ET.SubElement(i,'description').text='共用桌面布局组件，减少空闲时的重复写入。建议同时更新桌面工具箱和正在使用的卡片。应用未经 Apple 公证。'
   ET.SubElement(i,'enclosure',{'url':f'https://github.com/SOSO-245/mac-desktop-widgets/releases/download/{a.tag}/{zpath.name}','length':str(zpath.stat().st_size),'type':'application/octet-stream','{'+NS+'}edSignature':sign(zpath,'-p')})
   f=Path(temp)/(slug+'.xml');ET.ElementTree(rss).write(f,encoding='utf-8',xml_declaration=True);sign(f);sign(f,'--verify')
  for row,_ in feeds:(ROOT/'updates'/(row['project']+'.xml')).write_bytes((Path(temp)/(row['project']+'.xml')).read_bytes())

@@ -3,9 +3,24 @@
 七款中文原生 Mac 桌面工具及桌面工具箱，涵盖家庭概览、万年历、Codex 重置、API 用量、VPN 实时卡片、Nikki 实时卡片和 Mac 实时监测。SwiftUI / AppKit / WidgetKit，macOS 14 及以上。
 
 
-## 开发分支 · 尚未发布
+## 2026.12.17 · 八款 Mac 应用
 
-七款卡片与工具箱共用 [ToolboxKit](shared/ToolboxKit/README.md)。新版通过本机通知确认在线状态，并按布局变化保存快照。四款卡片在窗口完全被遮挡或系统休眠时暂停动画。已发布安装包仍采用原实现，软件内更新与手动下载版本的差异见[发行核验](docs/UPDATES.md)。
+[查看完整发行包与校验值](https://github.com/SOSO-245/mac-desktop-widgets/releases/tag/v2026.12.17-r1) · [安装方法](#安装) · [更新说明](docs/UPDATES.md)
+
+七款独立卡片和工具箱共用 [ToolboxKit](shared/ToolboxKit/README.md)。卡片仅在布局变化时保存快照，兼容旧版工具箱。家庭概览、Mac 实时监测、万年历和 Codex 重置在窗口完全被遮挡时暂停动画。API 用量卡片在小时图没有 Gemini 读数时提供 7 天统计入口。
+
+| 应用 | 下载 | 使用说明 |
+| --- | --- | --- |
+| 家庭概览 | [2.4.9](https://github.com/SOSO-245/mac-desktop-widgets/releases/download/v2026.12.17-r1/home-overview-macos.zip) | [说明](projects/home-overview) |
+| API 用量卡片 | [1.5.5](https://github.com/SOSO-245/mac-desktop-widgets/releases/download/v2026.12.17-r1/api-usage-macos.zip) | [说明](projects/api-usage) |
+| Codex 重置 | [1.5.5](https://github.com/SOSO-245/mac-desktop-widgets/releases/download/v2026.12.17-r1/codex-resets-macos.zip) | [说明](projects/codex-resets) |
+| 桌面工具箱 | [1.2.3](https://github.com/SOSO-245/mac-desktop-widgets/releases/download/v2026.12.17-r1/desktop-toolbox-macos.zip) | [说明](projects/desktop-toolbox) |
+| 万年历 | [1.5.3](https://github.com/SOSO-245/mac-desktop-widgets/releases/download/v2026.12.17-r1/lunar-calendar-macos.zip) | [说明](projects/lunar-calendar) |
+| Mac 实时监测 | [1.3.8](https://github.com/SOSO-245/mac-desktop-widgets/releases/download/v2026.12.17-r1/mac-vitals-macos.zip) | [说明](projects/mac-vitals) |
+| Nikki 实时卡片 | [1.4.5](https://github.com/SOSO-245/mac-desktop-widgets/releases/download/v2026.12.17-r1/nikki-card-macos.zip) | [说明](projects/nikki-card) |
+| VPN 实时卡片 | [1.4.9](https://github.com/SOSO-245/mac-desktop-widgets/releases/download/v2026.12.17-r1/vpn-card-macos.zip) | [说明](projects/vpn-card) |
+
+八款仍可独立运行。建议同期更新工具箱和需要的卡片。API 用量卡片的独立清单待补签，请先手动下载。应用为本地临时签名，未经过 Apple 公证。iPhone 版本保持不变。
 
 ## API 用量卡片 1.5.4 · 2026.12.16
 

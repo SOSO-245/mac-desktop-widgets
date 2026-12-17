@@ -27,6 +27,7 @@ for suite, sources in [
     ("GeminiBalance", ["GeminiBalance"]),
     ("GoogleOAuth", ["GoogleOAuth"]),
     ("GoogleMonitoring", ["GoogleMonitoring"]),
+    ("UsageBars", ["GoogleMonitoring", "UsageWindow", "UsageBars"]),
     ("GoogleServiceAccount", ["GoogleOAuth","GoogleServiceAccount"]),
     ("GeminiIntegration", ["GeminiBalance", "GoogleOAuth", "GoogleMonitoring",
                             "GoogleServiceAccount", "GeminiEstimate", "GeminiStore", "Store", "UsageWindow", "SiliconWebLogin"]),

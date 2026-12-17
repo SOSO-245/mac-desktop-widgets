@@ -1,6 +1,8 @@
 # Mac 实时监测
 
-当前源码 1.2.0，macOS 14+ / Apple Silicon。显示系统功率估算、CPU、内存、温度与物理网卡流量；实时卡片每秒更新，WidgetKit 小组件的实际刷新由系统调度。
+[Mac 1.3.8 下载](https://github.com/SOSO-245/mac-desktop-widgets/releases/download/v2026.12.17-r1/mac-vitals-macos.zip) · [本次变更](../../CHANGELOG.md)
+
+当前源码 1.3.8，macOS 14+ / Apple Silicon。显示系统功率估算、CPU、内存、温度与物理网卡流量；实时卡片每秒更新，WidgetKit 小组件的实际刷新由系统调度。
 
 菜单栏“设置…”或 ⌘, 打开统一设置，集中调整登录启动、桌面显示/尺寸/锁定/置顶、菜单栏文字与颜色、浮窗和软件更新。应用与其他五款保持独立，沿用原偏好。
 

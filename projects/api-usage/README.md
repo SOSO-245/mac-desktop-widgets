@@ -1,4 +1,6 @@
-# API 用量卡片 1.5.4
+# API 用量卡片 1.5.5
+
+[Mac 1.5.5 下载](https://github.com/SOSO-245/mac-desktop-widgets/releases/download/v2026.12.17-r1/api-usage-macos.zip) · [本次变更](../../CHANGELOG.md)
 
 在 Mac 桌面查看 OpenAI 本期费用、Gemini 赠金与预付余额、DeepSeek 余额和硅基流动账单。底部用紫色和橙色并列展示 OpenAI 与 Gemini 的 Token 用量。每个平台都可以单独配置。
 
@@ -9,9 +11,11 @@
 
 上图均为模拟数据。**Google Cloud Monitoring 提供项目用量。卡片根据用量和你确认的起始余额估算剩余金额。** 结算以 AI Studio 账单为准。卡片不会发起付费模型调用或拦截 API 请求。
 
+当前小时图没有 Gemini 采样、近 7 天有记录时，点击 Gemini 旁的「7天」可查看周统计。统计按 UTC 对齐，缺失与明确上报 0 分开显示。软件内更新沿用独立签名，清单未同步期间请手动安装。
+
 ## 安装
 
-适用于 Apple 芯片 Mac 和 macOS 14 及以上版本。[下载 1.5.4](https://github.com/SOSO-245/mac-desktop-widgets/releases/download/v2026.12.16-api2/api-usage-macos.zip)，退出旧版后解压并替换应用。首次启动见[仓库安装指南](../../README.md#安装)。应用采用本地签名，未经 Apple 公证。
+适用于 Apple 芯片 Mac 和 macOS 14 及以上版本。[下载 1.5.5](https://github.com/SOSO-245/mac-desktop-widgets/releases/download/v2026.12.17-r1/api-usage-macos.zip)，退出旧版后解压并替换应用。首次启动见[仓库安装指南](../../README.md#安装)。应用采用本地签名，未经 Apple 公证。
 
 右键菜单栏图标选择「设置与 API 连接…」，也可以直接点击桌面上的 Gemini 金额。桌面卡片随应用运行，退出后停止刷新。
 
@@ -61,7 +65,7 @@
 
 ---
 
-以下为历史版本记录。当前功能与配置请以上方 1.5.4 说明为准。
+以下为历史版本记录。当前功能与配置请以上方 1.5.5 说明为准。
 
 ## 1.0.0 交付状态（2026-10-30）
 - 已生成 Apple Silicon / macOS 14+ 应用和 ZIP；本机启动、设置窗口和中/大号切换已验证。

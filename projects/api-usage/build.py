@@ -6,7 +6,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'shared/ToolboxKit'))
 import toolbox_build as kit
 root=Path(__file__).resolve().parent
-version='1.5.4'
+version='1.5.5'
 stage=Path(tempfile.mkdtemp(prefix='api-usage-build-'))
 app=stage/'API用量卡片.app'; contents=app/'Contents'; binary=contents/'MacOS'; res=contents/'Resources'
 binary.mkdir(parents=True); res.mkdir()

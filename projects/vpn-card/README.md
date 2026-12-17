@@ -1,6 +1,8 @@
 # VPN 实时卡片
 
-当前源码 1.4.0：统一设置、节点选择与测速。应用仍独立运行，当前安装包版本以仓库 Releases 为准。
+[Mac 1.4.9 下载](https://github.com/SOSO-245/mac-desktop-widgets/releases/download/v2026.12.17-r1/vpn-card-macos.zip) · [本次变更](../../CHANGELOG.md)
+
+当前源码 1.4.9：统一设置、节点选择与测速。应用仍独立运行，当前安装包版本以仓库 Releases 为准。
 
 可拖动 AppKit 桌面面板，监测本机 FlClash 或 Shadowrocket。三种尺寸、位置锁定、套餐用量与到期、实时流量曲线，大号六站点两行三列；菜单栏延迟与剩余额度圆环。
 

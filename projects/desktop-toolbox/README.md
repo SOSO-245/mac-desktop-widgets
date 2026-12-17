@@ -1,5 +1,7 @@
 # 桌面工具箱
 
+[Mac 1.2.3 下载](https://github.com/SOSO-245/mac-desktop-widgets/releases/download/v2026.12.17-r1/desktop-toolbox-macos.zip) · [本次变更](../../CHANGELOG.md)
+
 工具箱统一管理万年历、家庭概览、重置监测、Nikki、VPN 监测、Mac 实时监测和 API 用量七款卡片。各软件仍独立运行和保存设置，工具箱只交换卡片尺寸、位置、可见状态等布局信息，不读取连接密钥或业务数据。
 
 ## 使用

@@ -1,5 +1,7 @@
 # 家庭概览
 
+[Mac 2.4.9 下载](https://github.com/SOSO-245/mac-desktop-widgets/releases/download/v2026.12.17-r1/home-overview-macos.zip) · [本次变更](../../CHANGELOG.md)
+
 macOS 14+ 的 Home Assistant 家庭状态面板、菜单栏、桌面卡片及三尺寸系统小组件。只读访问用户自行配置的 HA。
 
 公开版本不含服务器凭据、设备实体映射或用户缓存；首次打开需填写自己的 HA 地址、令牌及实体。令牌保存在本机钥匙串，实体映射保存在本机配置。

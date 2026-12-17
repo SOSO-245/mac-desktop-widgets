@@ -14,11 +14,27 @@ struct UsageBars: View {
     private var openError: Bool { store.errors[hourly ? "history24" : "history7"] != nil || store.errors["openai"] != nil }
     private var googleError: Bool { store.errors["googleUsage"] != nil || store.errors["googleAuth"] != nil }
 
-    private func legend(_ name: String, _ color: Color, total: Int64?, warning: Bool, date: Date?) -> some View {
+    // Keep the selected hourly chart intact. Only offer a separately labelled
+    // weekly total when no hourly sample (including a reported zero) exists.
+    static func googleWeekHint(hourly: Bool, current: Int64?, weekly: [UsagePoint], now: Date, blocked: Bool) -> String? {
+        guard hourly, current == nil, !blocked, !weekly.isEmpty,
+              let total = UsageWindow(hourly: false, now: now, openAI: [], gemini: weekly).geminiTotal else { return nil }
+        return "7天 " + compact(total)
+    }
+
+    private func legend(_ name: String, _ color: Color, total: Int64?, warning: Bool, date: Date?,
+                        empty: String = "—", weekHint: String? = nil) -> some View {
         HStack(spacing: 3) {
             Circle().fill(color).frame(width: 5, height: 5)
             Text(name)
-            if !narrow { Text(total.map(compact) ?? "—").monospacedDigit().foregroundStyle(.white) }
+            if let weekHint {
+                Button(narrow ? "7天↗" : weekHint) { range = "7d" }
+                    .buttonStyle(.plain).foregroundStyle(.cyan)
+                    .accessibilityLabel("Gemini " + weekHint + " Token，查看 7 天")
+                    .help("24 小时内没有 Gemini 读数，点击查看 7 天统计")
+            } else if !narrow {
+                Text(total.map(compact) ?? empty).monospacedDigit().foregroundStyle(.white)
+            }
             if warning { Image(systemName: "exclamationmark.circle").foregroundStyle(.orange) }
         }
         .help(name + " · " + (date.map { "最后更新 " + $0.formatted() } ?? "暂无统计")
@@ -27,13 +43,17 @@ struct UsageBars: View {
 
     var body: some View {
         let google = store.gemini.trend
-        let window = UsageWindow(hourly: hourly, now: Date(), openAI: record?.value ?? [],
+        let now = Date()
+        let window = UsageWindow(hourly: hourly, now: now, openAI: record?.value ?? [],
                                  gemini: (hourly ? google?.value.hourly : google?.value.weekly) ?? [])
+        let weekHint = Self.googleWeekHint(hourly: hourly, current: window.geminiTotal,
+            weekly: google?.value.weekly ?? [], now: now, blocked: googleError || store.googleRefreshing)
         VStack(alignment: .leading, spacing: narrow ? 3 : 4) {
             HStack(spacing: narrow ? 5 : 10) {
                 if !narrow { Text("Token 消耗").fontWeight(.medium) }
                 legend("OpenAI", openBar, total: window.openTotal, warning: openError, date: record?.date)
-                legend("Gemini", geminiBar, total: window.geminiTotal, warning: googleError || google?.value.note != nil, date: google?.date)
+                legend("Gemini", geminiBar, total: window.geminiTotal, warning: googleError || google?.value.note != nil,
+                       date: google?.date, empty: googleError ? "同步失败" : "—", weekHint: weekHint)
                 Spacer(minLength: 0)
                 Button { range = hourly ? "7d" : "24h" } label: {
                     HStack(spacing: 3) {
@@ -63,7 +83,7 @@ struct UsageBars: View {
                 .frame(height: height)
                 .overlay(alignment: .bottom) { Rectangle().fill(.white.opacity(0.24)).frame(height: 0.7).allowsHitTesting(false) }
             } else {
-                Text(openError || googleError ? "趋势读取失败 · 查看设置" : "暂无 Token 统计")
+                Text(openError || googleError ? "趋势读取失败 · 查看设置" : weekHint != nil ? "24 小时内暂无统计" : "暂无 Token 统计")
                     .font(.system(size: 9)).foregroundStyle(muted).frame(maxWidth: .infinity, minHeight: height)
             }
         }
