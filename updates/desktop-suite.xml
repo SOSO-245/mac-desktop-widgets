@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
+IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>桌面工具箱统一版 软件更新</title><link>https://github.com/SOSO-245/mac-desktop-widgets/releases</link><item><title>2.0.6</title><sparkle:version>20261217224614</sparkle:version><sparkle:shortVersionString>2.0.6</sparkle:shortVersionString><sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion><description>桌面工具箱统一版集中管理七张卡片，适用于 Apple Silicon 和 macOS 14 及以上版本。应用未经 Apple 公证。</description><enclosure url="https://github.com/SOSO-245/mac-desktop-widgets/releases/download/v2026.12.17-unified/desktop-suite-macos.zip" length="31775684" type="application/octet-stream" sparkle:edSignature="4oABf/nd5MxBoDUrviTchWyyHN8BeD3+q8DWh0Wm+imaztCdVINi0KsPZDP+u7g3yDZ1jwrU2dCL7chuKyCCDg=="></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: J0fFshljkME60MYlY2Ma7QiRKHz9gyVhDc/ORjqmOUtLUoQAMBR3yqrvOE7cxlCSQ8JhpWfhN9GP9lAdMo0kAg==
+length: 1194
+-->
