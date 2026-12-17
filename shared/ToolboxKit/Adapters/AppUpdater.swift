@@ -14,7 +14,7 @@ private final class UpdateDot: NSView {
 
 /// Sparkle owns scheduling, authenticated download, replacement and relaunch.
 /// No global maintenance agent and no access to the host's private preferences.
-@MainActor final class AppUpdater: NSObject, ObservableObject, SPUUpdaterDelegate, @preconcurrency SPUStandardUserDriverDelegate, NSMenuItemValidation {
+@MainActor final class AppUpdater: NSObject, ObservableObject, SPUUpdaterDelegate, @preconcurrency SPUStandardUserDriverDelegate {
     static let shared = AppUpdater()
     @Published private var settingsRevision = 0
     var settingsContent: AnyView { AnyView(AppUpdateSettingsContent(model:self)) }
@@ -36,11 +36,8 @@ private final class UpdateDot: NSView {
         }
     }
     private var controller: SPUStandardUpdaterController!
-    private let checkItems = NSHashTable<NSMenuItem>.weakObjects()
-    private let parents = NSHashTable<NSMenuItem>.weakObjects()
+    private var checkObservation: AnyCancellable?
     private let dots = NSHashTable<UpdateDot>.weakObjects()
-    private let autoItems = NSHashTable<NSMenuItem>.weakObjects()
-    private let installItems = NSHashTable<NSMenuItem>.weakObjects()
     private var availableVersion: String?
     private var startupError: String?
     var beforeShowingUpdate: (() -> Void)?
@@ -50,10 +47,12 @@ private final class UpdateDot: NSView {
         controller = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: self, userDriverDelegate: self)
         do { try controller.updater.start() }
         catch { startupError = error.localizedDescription }
+        checkObservation = controller.updater.publisher(for: \.canCheckForUpdates)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.refreshItems() }
     }
 
-    func attach(to status: NSStatusItem, menu: NSMenu) {
-        addMenu(to: menu)
+    func attach(to status: NSStatusItem) {
         guard let button = status.button,
               !button.subviews.contains(where: { $0 is UpdateDot }) else { return }
         let dot = UpdateDot(frame: .zero)
@@ -68,10 +67,6 @@ private final class UpdateDot: NSView {
         dots.add(dot)
     }
 
-    func addMenu(to menu: NSMenu) {
-        AppSettingsController.shared.installMenuItem(in:menu)
-    }
-
     @objc func check() {
         beforeShowingUpdate?()
         if let startupError {
@@ -80,31 +75,12 @@ private final class UpdateDot: NSView {
         NSApp.activate(ignoringOtherApps: true)
         controller.checkForUpdates(nil)
     }
-    @objc private func toggleChecks() {
-        let next = !controller.updater.automaticallyChecksForUpdates
-        if !next { controller.updater.automaticallyDownloadsUpdates = false }
-        controller.updater.automaticallyChecksForUpdates = next; refreshItems()
-    }
-    @objc private func toggleInstall() {
-        let next = !controller.updater.automaticallyDownloadsUpdates
-        if next { controller.updater.automaticallyChecksForUpdates = true }
-        controller.updater.automaticallyDownloadsUpdates = next; refreshItems()
-    }
     @objc func showReleases() {
         beforeShowingUpdate?()
         NSWorkspace.shared.open(URL(string: "https://github.com/SOSO-245/mac-desktop-widgets/releases")!)
     }
-    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        refreshItems()
-        if menuItem.action == #selector(check) { return startupError != nil || controller.updater.canCheckForUpdates }
-        return true
-    }
     private func refreshItems() {
         settingsRevision &+= 1
-        for item in parents.allObjects { item.title = availableVersion == nil ? "软件更新" : "● 软件更新" }
-        for item in checkItems.allObjects { item.title = availableVersion.map { "安装更新 \($0)…" } ?? "检查更新…" }
-        for item in autoItems.allObjects { item.state = controller.updater.automaticallyChecksForUpdates ? .on : .off }
-        for item in installItems.allObjects { item.state = controller.updater.automaticallyDownloadsUpdates ? .on : .off }
         for dot in dots.allObjects { dot.isHidden = availableVersion == nil }
     }
     var supportsGentleScheduledUpdateReminders: Bool { true }
@@ -140,7 +116,7 @@ private struct AppUpdateSettingsContent: View {
                 VStack(alignment:.leading,spacing:14) {
                     Toggle("每天自动检查更新",isOn:Binding(get:{model.automaticChecks},set:{model.automaticChecks=$0}))
                     Toggle("自动下载并在退出时安装",isOn:Binding(get:{model.automaticDownloads},set:{model.automaticDownloads=$0}))
-                    Text("每款软件独立检查和安装更新。关闭自动检查时，也会关闭自动下载。").font(.caption).foregroundStyle(.secondary)
+                    Text(Bundle.main.bundleIdentifier == "local.homeatlas.APIUsage" ? "软件更新不影响 API 数据刷新频率。关闭自动检查时，也会关闭自动下载。" : "软件更新不影响桌面卡片的数据刷新频率。关闭自动检查时，也会关闭自动下载。").font(.caption).foregroundStyle(.secondary)
                 }.frame(maxWidth:.infinity,alignment:.leading).padding(10)
             }
             Button("查看 GitHub 发布记录") { model.showReleases() }

@@ -1,5 +1,11 @@
 import AppKit
 import SwiftUI
+#if canImport(ToolboxKit)
+import ToolboxKit
+#else
+// WidgetKit and stand-alone render tests do not link the desktop package.
+private typealias CardAnimationTimeline = TimelineView
+#endif
 import Charts
 
 /// Native vector animation avoids a web view per card and remains animated when the card is inactive.
@@ -7,7 +13,7 @@ struct AnimatedCalendarWeather:View {
     let icon:String
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body:some View {
-        TimelineView(.animation(minimumInterval:1.0/24,paused:reduceMotion)){ timeline in
+        CardAnimationTimeline(.animation(minimumInterval:1.0/24,paused:reduceMotion)){ timeline in
             Canvas {context,size in
                 let t=reduceMotion ? 0:timeline.date.timeIntervalSinceReferenceDate
                 let sx=size.width/64,sy=size.height/64

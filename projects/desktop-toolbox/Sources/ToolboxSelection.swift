@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// Discover only responding, visible cards. A missing optional application must
@@ -65,5 +66,23 @@ struct ToolboxDraft: Codable, Equatable {
         result.order = (order + moduleIDs).filter { known.contains($0) && ordered.insert($0).inserted }
         result.screenIndex = min(max(0, screenIndex), max(0, screenCount - 1))
         return result
+    }
+}
+
+/// Retry once for a newly observed mismatch, never loop on a rejected command.
+struct ReflowGuard {
+    private var previousSizes: [String: String]?
+    private var previousDimensions: [String: NSSize]?
+    mutating func shouldApply(sizes: [String: String], dimensions: [String: NSSize],
+                              expectedSizes: [String: String], expectedDimensions: [String: NSSize]) -> Bool {
+        guard sizes != expectedSizes || dimensions != expectedDimensions else {
+            previousSizes = nil
+            previousDimensions = nil
+            return false
+        }
+        guard sizes != previousSizes || dimensions != previousDimensions else { return false }
+        previousSizes = sizes
+        previousDimensions = dimensions
+        return true
     }
 }

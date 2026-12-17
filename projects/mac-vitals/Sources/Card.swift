@@ -1,4 +1,10 @@
 import SwiftUI
+#if canImport(ToolboxKit)
+import ToolboxKit
+#else
+// WidgetKit and stand-alone render tests do not link the desktop package.
+private typealias CardAnimationTimeline = TimelineView
+#endif
 let neon=Color(red:0.40,green:1,blue:0.70)
 let violet=Color(red:0.69,green:0.55,blue:1)
 /// Monotone cubic interpolation keeps samples and prevents overshoot.
@@ -192,7 +198,7 @@ struct FlowTrail:View {
  var body:some View {
   if !active { Color.clear }
   else if reduceMotion { FlowTrailFrame(time:0.75,reverse:reverse,tint:tint) }
-  else { TimelineView(.animation(minimumInterval:1.0/24)) { context in
+  else { CardAnimationTimeline(.animation(minimumInterval:1.0/24)) { context in
    FlowTrailFrame(time:context.date.timeIntervalSinceReferenceDate,reverse:reverse,tint:tint)
   } }
  }
@@ -202,7 +208,7 @@ struct GlowPower:View {
  @Environment(\.accessibilityReduceMotion) private var reduceMotion
  var body:some View {
   if reduceMotion { GlowPowerFrame(values:values,time:0) }
-  else { TimelineView(.animation(minimumInterval:1.0/24)) { context in
+  else { CardAnimationTimeline(.animation(minimumInterval:1.0/24)) { context in
    GlowPowerFrame(values:values,time:context.date.timeIntervalSinceReferenceDate)
   } }
  }

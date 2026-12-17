@@ -15,6 +15,10 @@ import subprocess
 import tempfile
 
 import updater_build
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'shared/ToolboxKit'))
+import toolbox_build as kit
 
 ROOT = pathlib.Path(__file__).resolve().parent
 PROJECT = ROOT / 'LunarCalendar.xcodeproj'
@@ -49,10 +53,10 @@ def generate_project():
     def d(values):
         return '{ ' + ' '.join(key + ' = ' + value + ';' for key, value in values.items()) + ' }'
 
-    source_names = ['SuiteStartupBridge.swift', 'ToolboxShared.swift', 'ToolboxBridge.swift', 'AppSettings.swift', 'CalendarSettings.swift', 'AppUpdater.swift', 'StatusPopover.swift', 'WidgetSelfRepair.swift', 'MenuCustomization.swift', 'SolarTerms.swift', 'Model.swift', 'SharedState.swift', 'CalendarSyncModel.swift', 'CalendarSyncFiles.swift', 'CalendarCloudSync.swift', 'CalendarCard.swift', 'CalendarWeather.swift', 'MetWeather.swift', 'CalendarWeatherLocation.swift', 'CalendarWeatherTrend.swift', 'CalendarDesktopCard.swift', 'WeatherAtmosphere.swift', 'LiveDesktopCard.swift', 'Host.swift', 'AppFeatures.swift', 'Widget.swift']
+    source_names = ['ToolboxBridge.swift', 'CardUpdateMenu.swift', 'AppSettings.swift', 'CalendarSettings.swift', 'AppUpdater.swift', 'StatusPopover.swift', 'WidgetSelfRepair.swift', 'MenuCustomization.swift', 'SolarTerms.swift', 'Model.swift', 'SharedState.swift', 'CalendarSyncModel.swift', 'CalendarSyncFiles.swift', 'CalendarCloudSync.swift', 'CalendarCard.swift', 'CalendarWeather.swift', 'MetWeather.swift', 'CalendarWeatherLocation.swift', 'CalendarWeatherTrend.swift', 'CalendarDesktopCard.swift', 'WeatherAtmosphere.swift', 'LiveDesktopCard.swift', 'Host.swift', 'AppFeatures.swift', 'Widget.swift']
     for name in source_names:
         obj(name, d({'isa': 'PBXFileReference', 'lastKnownFileType': 'sourcecode.swift',
-                     'path': q('Sources/' + name), 'sourceTree': q('<group>')}))
+                     'path': q(kit.project_path(ROOT, name)), 'sourceTree': q('<group>')}))
     obj('app-product', d({'isa': 'PBXFileReference', 'explicitFileType': 'wrapper.application',
                          'path': q(APP_NAME + '.app'), 'sourceTree': 'BUILT_PRODUCTS_DIR'}))
     obj('widget-product', d({'isa': 'PBXFileReference', 'explicitFileType': 'wrapper.app-extension',
@@ -77,7 +81,7 @@ def generate_project():
     obj('app-resources', d({'isa': 'PBXResourcesBuildPhase', 'buildActionMask': '2147483647',
                            'files': arr([ident('icon-build'),ident('license-build'),ident('catalog-app'),ident('weather-build'),ident('weather-textures-build')]), 'runOnlyForDeploymentPostprocessing': '0'}))
 
-    target_sources = [('app', ['SuiteStartupBridge.swift', 'ToolboxShared.swift', 'ToolboxBridge.swift', 'AppSettings.swift', 'CalendarSettings.swift', 'AppUpdater.swift', 'StatusPopover.swift', 'WidgetSelfRepair.swift', 'MenuCustomization.swift', 'SolarTerms.swift', 'Model.swift', 'SharedState.swift', 'CalendarSyncModel.swift', 'CalendarSyncFiles.swift', 'CalendarCloudSync.swift', 'CalendarCard.swift', 'CalendarWeather.swift', 'MetWeather.swift', 'CalendarWeatherLocation.swift', 'CalendarWeatherTrend.swift', 'CalendarDesktopCard.swift', 'WeatherAtmosphere.swift', 'LiveDesktopCard.swift', 'Host.swift', 'AppFeatures.swift']),
+    target_sources = [('app', ['ToolboxBridge.swift', 'CardUpdateMenu.swift', 'AppSettings.swift', 'CalendarSettings.swift', 'AppUpdater.swift', 'StatusPopover.swift', 'WidgetSelfRepair.swift', 'MenuCustomization.swift', 'SolarTerms.swift', 'Model.swift', 'SharedState.swift', 'CalendarSyncModel.swift', 'CalendarSyncFiles.swift', 'CalendarCloudSync.swift', 'CalendarCard.swift', 'CalendarWeather.swift', 'MetWeather.swift', 'CalendarWeatherLocation.swift', 'CalendarWeatherTrend.swift', 'CalendarDesktopCard.swift', 'WeatherAtmosphere.swift', 'LiveDesktopCard.swift', 'Host.swift', 'AppFeatures.swift']),
                       ('widget', ['SolarTerms.swift', 'Model.swift', 'SharedState.swift', 'CalendarCard.swift', 'Widget.swift'])]
     for target, files in target_sources:
         is_widget = target == 'widget'
@@ -103,6 +107,7 @@ def generate_project():
         }
         if not is_widget:
             settings.update(updater_build.xcode_settings(ROOT, q))
+            kit.xcode(settings, q, ('arm64', 'x86_64'))
         if is_widget:
             settings['APPLICATION_EXTENSION_API_ONLY'] = 'YES'
             settings['SWIFT_ACTIVE_COMPILATION_CONDITIONS'] = 'WIDGET_EXTENSION'
@@ -155,7 +160,7 @@ def generate_project():
         'CFBundleExecutable': '$(EXECUTABLE_NAME)', 'CFBundleIdentifier': '$(PRODUCT_BUNDLE_IDENTIFIER)',
         'CFBundleName': '$(PRODUCT_NAME)', 'LSMinimumSystemVersion': '14.0',
     }
-    app = dict(common, CFBundlePackageType='APPL', CFBundleDisplayName=APP_NAME,
+    app = dict(common, ToolboxProtocolVersion=2, CFBundlePackageType='APPL', CFBundleDisplayName=APP_NAME,
                NSLocationUsageDescription='按所在区县显示当前天气、湿度与空气质量，不持续跟踪位置。', NSLocationWhenInUseUsageDescription='按所在区县显示当前天气、湿度与空气质量，不持续跟踪位置。', NSAppTransportSecurity={'NSAllowsLocalNetworking':True}, CFBundleIconFile='AppIcon', LSUIElement=True, NSPrincipalClass='NSApplication', NSCalendarsWriteOnlyAccessUsageDescription='将你在万年历填写的日程添加到系统默认日历，不读取其他日程。', NSContactsUsageDescription='将你选定的公历或农历生日写入指定联系人，已有生日会先请你确认替换。',
                CFBundleURLTypes=[{'CFBundleURLName': BUNDLE_ID + '.navigation',
                                   'CFBundleURLSchemes': ['lunarcalendar']}])
@@ -264,8 +269,8 @@ def build_with_swiftc(build, version, build_number):
     run(['codesign', '--force', '--sign', '-', '--entitlements', ROOT / 'widget.entitlements', appex])
     run(['codesign', '--verify', '--deep', '--strict', appex])
 
-    app_sources = ['SuiteStartupBridge.swift', 'ToolboxShared.swift', 'ToolboxBridge.swift', 'AppSettings.swift', 'CalendarSettings.swift', 'AppUpdater.swift', 'StatusPopover.swift', 'WidgetSelfRepair.swift', 'MenuCustomization.swift', 'SolarTerms.swift', 'Model.swift', 'SharedState.swift', 'CalendarSyncModel.swift', 'CalendarSyncFiles.swift', 'CalendarCloudSync.swift', 'CalendarCard.swift', 'CalendarWeather.swift', 'MetWeather.swift', 'CalendarWeatherLocation.swift', 'CalendarWeatherTrend.swift', 'CalendarDesktopCard.swift', 'WeatherAtmosphere.swift', 'LiveDesktopCard.swift', 'Host.swift', 'AppFeatures.swift']
-    app_files = [str(ROOT / 'Sources' / n) for n in app_sources]
+    app_sources = ['ToolboxBridge.swift', 'CardUpdateMenu.swift', 'AppSettings.swift', 'CalendarSettings.swift', 'AppUpdater.swift', 'StatusPopover.swift', 'WidgetSelfRepair.swift', 'MenuCustomization.swift', 'SolarTerms.swift', 'Model.swift', 'SharedState.swift', 'CalendarSyncModel.swift', 'CalendarSyncFiles.swift', 'CalendarCloudSync.swift', 'CalendarCard.swift', 'CalendarWeather.swift', 'MetWeather.swift', 'CalendarWeatherLocation.swift', 'CalendarWeatherTrend.swift', 'CalendarDesktopCard.swift', 'WeatherAtmosphere.swift', 'LiveDesktopCard.swift', 'Host.swift', 'AppFeatures.swift']
+    app_files = [str(kit.source(ROOT, n)) for n in app_sources]
     sparkle_flags = updater_build.compile_flags(ROOT)
     app_slices = []
     for arch in ('arm64', 'x86_64'):
@@ -273,7 +278,7 @@ def build_with_swiftc(build, version, build_number):
         run([
             'xcrun', 'swiftc', '-module-cache-path', modcache, '-swift-version', '5',
             '-O', '-module-name', APP_TARGET, '-target', f'{arch}-apple-macos14.0', '-sdk', sdk,
-            *sparkle_flags, *app_files, '-o', out,
+            *sparkle_flags, *kit.flags(arch), *app_files, '-o', out,
         ])
         app_slices.append(out)
     app_bin = app_macos / APP_NAME

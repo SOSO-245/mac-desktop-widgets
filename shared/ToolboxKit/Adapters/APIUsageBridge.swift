@@ -1,3 +1,4 @@
+import ToolboxKit
 import AppKit
 
 /// Only layout metadata is shared. Never includes API keys, balances, or costs.
@@ -7,17 +8,20 @@ import AppKit
     weak var panel: NSWindow?
     var changed: (() -> Void)?
     var settings: (() -> Void)?
-    var timer: Timer?
+    private let publisher = ToolboxPublisher()
+    private var started = false
     var applying = false
     var moveWork: DispatchWorkItem?
     let d = UserDefaults.standard
     func start(panel: NSWindow, changed: @escaping () -> Void, settings: @escaping () -> Void) {
         SuiteStartupBridge.shared.start()
         self.panel = panel; self.changed = changed; self.settings = settings
-        guard timer == nil else { return }
+        guard !started else { return }
+        started = true
+        #if !TOOLBOX_TESTING
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(receive(_:)), name: Notification.Name("local.homeatlas.toolbox.command.v1"), object: nil)
-        timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in Task { @MainActor in self?.publish() } }
-        publish()
+        #endif
+        publisher.start { [weak self] in self?.snapshot() }
     }
     @objc func receive(_ n: Notification) {
         guard let u = n.userInfo, u["target"] as? String == id, let action = u["action"] as? String else { return }
@@ -39,7 +43,7 @@ import AppKit
             CardPositionController.shared.place(panel, frame: r)
         default: return
         }
-        publish()
+        publisher.publish(ack: true)
     }
     func didMove() {
         guard !applying, !CardPositionController.shared.managed else { return }
@@ -59,12 +63,13 @@ import AppKit
         applying = true; panel.setFrame(r, display:true); panel.saveFrame(usingName:"APIUsageDesktop")
         DispatchQueue.main.async { self.applying = false }; publish()
     }
-    func publish() {
-        guard let panel else { return }
-        let state = CardPresence(id:id,updated:Date(),visible:panel.isVisible,size:d.string(forKey:"size") ?? "large",frame:CardPlacement(panel.frame),glass:d.bool(forKey:"glass"),brightness:d.double(forKey:"brightness"),transparency:d.double(forKey:"transparency"),smallWidth:164)
-        let dir = GridPreferences.folder.appendingPathComponent("status")
-        try? FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
-        if let data = try? JSONEncoder().encode(state) { try? data.write(to:dir.appendingPathComponent(id+".json"),options:.atomic) }
+    func publish() { publisher.publish() }
+    private func snapshot() -> CardPresence? {
+        guard let panel else { return nil }
+        return CardPresence(id: id, updated: Date(), visible: panel.isVisible,
+                            size: d.string(forKey: "size") ?? "large", frame: CardPlacement(panel.frame),
+                            glass: d.bool(forKey: "glass"), brightness: d.double(forKey: "brightness"),
+                            transparency: d.double(forKey: "transparency"), smallWidth: 164)
     }
     static func openToolbox() {
         let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/桌面工具箱.app")

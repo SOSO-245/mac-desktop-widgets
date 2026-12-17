@@ -9,7 +9,7 @@ PROJECTS = {
     'codex-resets': 'Codex重置小组件',
     'lunar-calendar': 'Mac万年历', 'mac-vitals': 'Mac实时监测',
 }
-FILES = ('AppSettings.swift', 'MenuCustomization.swift', 'StatusPopover.swift', 'AppUpdater.swift')
+FILES = ('AppSettings.swift', 'MenuCustomization.swift', 'StatusPopover.swift')
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -23,7 +23,6 @@ def main():
         targets = [ROOT/'projects'/slug/'Sources'/name for slug in PROJECTS]
         if args.local_workspace:
             targets += [args.local_workspace/folder/'Sources'/name for folder in PROJECTS.values()]
-        if name == 'AppUpdater.swift': targets += [ROOT/'shared/updater'/name]
         for target in targets:
             if not target.exists() or target.read_bytes() != expected:
                 if args.check:

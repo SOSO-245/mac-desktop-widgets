@@ -22,7 +22,7 @@ def main():
     stage=Path(tempfile.mkdtemp(prefix='mac-desktop-kit-public-'))
     for slug in (args.projects or ARCHIVES):
         shutil.copytree(ROOT/'projects'/slug,stage/'projects'/slug,ignore=shutil.ignore_patterns('交付','__pycache__','*.xcodeproj','build-products.json','build-result.json','app-Info.plist','widget-Info.plist'))
-    shutil.copytree(ROOT/'shared', stage/'shared', ignore=shutil.ignore_patterns('__pycache__'))
+    shutil.copytree(ROOT/'shared', stage/'shared', ignore=shutil.ignore_patterns('__pycache__','.swiftpm','.build'))
     def build(slug):
         project=stage/'projects'/slug
         import os

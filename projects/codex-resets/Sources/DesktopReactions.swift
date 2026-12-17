@@ -1,5 +1,11 @@
 import AppKit
 import SwiftUI
+#if canImport(ToolboxKit)
+import ToolboxKit
+#else
+// WidgetKit and stand-alone render tests do not link the desktop package.
+private typealias CardAnimationTimeline = TimelineView
+#endif
 import Combine
 
 /// Resolves the badge icon in its own card coordinates, including resized layouts.
@@ -41,7 +47,7 @@ struct DesktopReactionCanvas: View {
     }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: fixedTime != nil)) { timeline in
+        CardAnimationTimeline(.animation(minimumInterval: 1.0 / 30, paused: fixedTime != nil)) { timeline in
             Canvas { context, _ in
                 var allowed = Path(roundedRect: source, cornerRadius: 28)
                 if let target = ReactionCrossing.validTarget(target, source: source) {
@@ -111,7 +117,7 @@ struct DesktopReactionCanvas: View {
 
 /// A passive transparent layer above our desktop cards. No global input hooks,
 /// screen capture, foreign-window manipulation, HA data or extra network requests.
-#if !REACTION_RENDER_TEST
+#if !REACTION_RENDER_TEST && canImport(ToolboxKit)
 @MainActor final class DesktopReactionOverlay {
     private let feeds: [LiveReactions]
     private let displayFeed = LiveReactions(platform: .codex, demo: false)
@@ -124,19 +130,16 @@ struct DesktopReactionCanvas: View {
     private var latest: [ReactionHeart] = []
     private var hitBranches: Set<String> = []
     private var lastImpactCheck = Date()
-    private var waterRecordName = "home-water.json"
+    private lazy var visibility = CardVisibilityGate { [weak self] _ in self?.update() }
+    private var targetWater: CGRect?
 
     private func impacts(source: CGRect, target: CGRect?, area: CGRect, origin: CGPoint) {
         let now = Date(); defer { lastImpactCheck = now }
         let alive = Set(latest.flatMap { [$0.id.uuidString + "-0", $0.id.uuidString + "-1"] })
         hitBranches.formIntersection(alive)
-        guard let target,
-              let data = try? Data(contentsOf: GridPreferences.folder.appendingPathComponent("status/" + waterRecordName)),
-              let record = try? JSONSerialization.jsonObject(with: data) as? [String: Double],
-              let stamp = record["updated"], abs(now.timeIntervalSince1970 - stamp) < 3,
-              let x = record["x"], let y = record["y"], let w = record["width"], let h = record["height"],
-              [x, y, w, h].allSatisfy({ $0.isFinite }), w > 0, h > 0 else { return }
-        let water = CGRect(x: x - area.minX, y: area.maxY - y - h, width: w, height: h)
+        guard let target, let surface = targetWater else { return }
+        let water = CGRect(x: surface.minX - area.minX, y: area.maxY - surface.maxY,
+                           width: surface.width, height: surface.height)
         guard target.contains(water) else { return }
         for heart in latest {
             guard let entry = ReactionCrossing.entry(origin: origin, drift: heart.drift, rise: heart.rise, source: source, target: target) else { continue }
@@ -196,34 +199,29 @@ struct DesktopReactionCanvas: View {
     }
 
     private func waterTargetFrame(source: NSRect, screen: NSScreen) -> NSRect? {
-        let candidates = ["local.homeatlas.HomeEnergy": "home-water.json", "local.homeatlas.MacVitals": "mac-water.json"]
+        targetWater = nil
+        let cache = CardWaterCache.shared
+        if cache.requestIfNeeded() { ToolboxPresenceCache.shared.request() }
         var frames: [String: CGRect] = [:]
-        let running = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
-        for (id, waterFile) in candidates {
-            let file = GridPreferences.folder.appendingPathComponent("status/" + id + ".json")
-            guard running.contains(id), let bytes = try? Data(contentsOf: file), bytes.count < 8192,
-                  let presence = try? JSONDecoder().decode(CardPresence.self, from: bytes), presence.id == id,
-                  presence.visible, presence.frame.valid, abs(presence.updated.timeIntervalSinceNow) < 5,
-                  screen.frame.contains(presence.frame.rect) else { continue }
-            do {
-                let waterURL = GridPreferences.folder.appendingPathComponent("status/" + waterFile)
-                guard let bytes = try? Data(contentsOf: waterURL), bytes.count < 8192,
-                      let water = try? JSONSerialization.jsonObject(with: bytes) as? [String: Double],
-                      let stamp = water["updated"], stamp.isFinite, abs(Date().timeIntervalSince1970 - stamp) < 3,
-                      let x = water["x"], let y = water["y"], let w = water["width"], let h = water["height"],
-                      [x, y, w, h].allSatisfy({ $0.isFinite }), w > 0, h > 0,
-                      presence.frame.rect.contains(CGRect(x: x, y: y, width: w, height: h)) else { continue }
-            }
+        var water: [String: CGRect] = [:]
+        for id in ["local.homeatlas.HomeEnergy", "local.homeatlas.MacVitals"] {
+            guard let surface = cache.current(id: id),
+                  let presence = ToolboxPresenceCache.shared.fresh(id: id, maxAge: 5),
+                  presence.id == id, presence.visible, presence.frame.valid,
+                  screen.frame.contains(presence.frame.rect), presence.frame.rect.contains(surface) else { continue }
             frames[id] = presence.frame.rect
+            water[id] = surface
         }
         guard let id = ReactionCrossing.nearestTarget(frames, source: source) else { return nil }
-        waterRecordName = candidates[id]!
+        targetWater = water[id]
         return frames[id]
     }
 
     private func update() {
+        let sourcePanel = ToolboxBridge.shared.panel
+        visibility.observe(sourcePanel)
         guard active, !latest.isEmpty, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-              let sourceWindow = ToolboxBridge.shared.panel, sourceWindow.isVisible,
+              let sourceWindow = sourcePanel, visibility.visible,
               let screen = sourceWindow.screen, let origin else {
             panel?.orderOut(nil)
             timer?.invalidate()
@@ -248,7 +246,7 @@ struct DesktopReactionCanvas: View {
         panel?.level = sourceWindow.level
         panel?.setFrame(area, display: false)
         host?.rootView = view
-        panel?.orderFrontRegardless()
+        if panel?.isVisible != true { panel?.orderFrontRegardless() }
         if timer == nil {
             timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
                 Task { @MainActor in self?.update() }

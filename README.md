@@ -3,6 +3,10 @@
 七款中文原生 Mac 桌面工具及桌面工具箱，涵盖家庭概览、万年历、Codex 重置、API 用量、VPN 实时卡片、Nikki 实时卡片和 Mac 实时监测。SwiftUI / AppKit / WidgetKit，macOS 14 及以上。
 
 
+## 开发分支 · 尚未发布
+
+七款卡片与工具箱共用 [ToolboxKit](shared/ToolboxKit/README.md)。新版通过本机通知确认在线状态，并按布局变化保存快照。四款卡片在窗口完全被遮挡或系统休眠时暂停动画。已发布安装包仍采用原实现，软件内更新与手动下载版本的差异见[发行核验](docs/UPDATES.md)。
+
 ## API 用量卡片 1.5.4 · 2026.12.16
 
 [下载 Mac 安装包](https://github.com/SOSO-245/mac-desktop-widgets/releases/download/v2026.12.16-api2/api-usage-macos.zip) · [设置说明](projects/api-usage) · [发布说明与校验值](https://github.com/SOSO-245/mac-desktop-widgets/releases/tag/v2026.12.16-api2)
@@ -82,7 +86,7 @@ WidgetKit 刷新频率由 macOS 决定；桌面实时卡片需要应用进程保
 
 ## 开发
 
-各项目独立，运行项目目录中的 `python3 build.py` 构建；默认不安装。测试使用本机模拟服务和合成数据，不需要生产账户。完整命令见 [BUILD.md](docs/BUILD.md)。
+各应用独立运行。请保留完整仓库和 [ToolboxKit](shared/ToolboxKit/README.md)，在项目目录中运行 `python3 build.py` 构建，默认不安装。测试使用本机模拟服务和合成数据，不需要生产账户。完整命令见 [BUILD.md](docs/BUILD.md)。
 
 原创代码以 [MIT](LICENSE) 开源；第三方依赖与数据遵循各自声明。项目与 Apple、OpenAI、Home Assistant、FlClash、Shadowrocket、Nikki 及测速站点没有隶属关系。站点小图标采用项目自行绘制的文字标记，不分发第三方品牌 Logo。
 
@@ -101,7 +105,7 @@ Mac 实时监测采用 MIT 开源 macmon v0.10.0 采集器，CPU 活跃占比、
 - Mac 实时监测：功率曲线末端辉光、连续弧线、轻量双向网速指示、原创五档温度表情与风扇 RPM；90°C 起进入红色档。
 - Codex 重置：小号展示最近重置时间，X 图标直达原帖。
 - 万年历：贴边霜纹、蒲公英大风、间歇雷雨闪电；日期、天气曲线及原设置保留。
-- [桌面工具箱](projects/desktop-toolbox)：混合尺寸预览排列、确认后应用、统一透明度与明暗。工具箱目前手动更新。
+- [桌面工具箱](projects/desktop-toolbox)：混合尺寸预览排列、确认后应用、统一透明度与明暗。工具箱更新方式见[更新机制](docs/UPDATES.md)。
 
 
 本版已整合六款独立设置窗口、VPN 节点选择与测速、天气动效、家庭功率水波和桌面排列；详见 [更新记录](CHANGELOG.md)。

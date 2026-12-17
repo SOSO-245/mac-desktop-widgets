@@ -14,6 +14,10 @@ def run(slug):
     p=ROOT/'projects'/slug
     env,modcache=test_env()
     with tempfile.TemporaryDirectory(prefix='desktop-kit-test-') as tmp:
+        if slug in ['api-usage','home-overview']:
+            command = ['python3', 'test.py' if slug=='api-usage' else 'Tests/run.py']
+            r = subprocess.run(command, cwd=p, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            return slug, r.returncode==0, r.stdout
         commands={
             'mac-vitals':[['bash','Tests/run-duck-tests.sh'],['xcrun','swiftc','-module-cache-path',modcache,'-parse-as-library','Sources/Metrics.swift','Tests/CoreTests.swift','-o',str(Path(tmp)/'core')],[str(Path(tmp)/'core')]],
             'codex-resets':[
@@ -41,7 +45,7 @@ def run(slug):
                 ('met-weather',['Sources/CalendarWeather.swift','Sources/CalendarWeatherLocation.swift','Sources/CalendarWeatherTrend.swift','Sources/MetWeather.swift','Tests/MetWeatherTests.swift']),
             ],
             'desktop-toolbox':[
-                ('grid',['Sources/ToolboxShared.swift','Tests/GridTests.swift']),
+                ('grid',[str(ROOT/'shared/ToolboxKit/Sources/ToolboxKit/Layout.swift'),'Tests/GridTests.swift']),
                 ('selection',['Sources/ToolboxSelection.swift','Tests/SelectionTests.swift']),
             ],
         }.get(slug,[])
@@ -52,14 +56,14 @@ def run(slug):
             spec=importlib.util.spec_from_file_location('tb_updater',p/'updater_build.py')
             mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
             flags=mod.compile_flags(p)+['-Xlinker','-rpath','-Xlinker',str(mod.prepare(p))]
-            commands += [['xcrun','swiftc','-module-cache-path',modcache,'-swift-version','5','-parse-as-library',*flags,'Sources/AppUpdater.swift','Sources/SuiteUpdates.swift','Tests/UpdateTests.swift','-o',str(Path(tmp)/'updates')],[str(Path(tmp)/'updates')],['python3','Tests/run_bridge.py']]
+            commands += [['xcrun','swiftc','-module-cache-path',modcache,'-swift-version','5','-parse-as-library',*flags,str(ROOT/'shared/ToolboxKit/Adapters/AppUpdater.swift'),'Sources/SuiteUpdates.swift','Tests/UpdateTests.swift','-o',str(Path(tmp)/'updates')],[str(Path(tmp)/'updates')],['python3','Tests/run_bridge.py']]
         if slug=='vpn-card':
             commands += [['xcrun','swiftc','-module-cache-path',modcache,'-parse-as-library','Sources/Model.swift','Sources/Backend.swift','Tests/ProviderNodeTests.swift','-o',str(Path(tmp)/'provider-tests')],[str(Path(tmp)/'provider-tests')]]
         if slug=='nikki-card':
             commands += [['xcrun','swiftc','-module-cache-path',modcache,'-parse-as-library','Sources/SubscriptionRefresh.swift','Tests/SubscriptionRefreshTests.swift','-o',str(Path(tmp)/'subscription-tests')],[str(Path(tmp)/'subscription-tests')]]
             commands += [['xcrun','swiftc','-module-cache-path',modcache,'-parse-as-library','Sources/Model.swift','Sources/WidgetData.swift','Tests/WidgetTests.swift','-o',str(Path(tmp)/'widget-tests')],[str(Path(tmp)/'widget-tests')]]
-        if (p/'Sources/WidgetSelfRepair.swift').exists() and (p/'Tests/RepairTests.swift').exists():
-            commands += [['xcrun','swiftc','-module-cache-path',modcache,'-swift-version','5','-parse-as-library','Sources/WidgetSelfRepair.swift','Tests/RepairTests.swift','-o',str(Path(tmp)/'repair')],[str(Path(tmp)/'repair')]]
+        if (ROOT/'shared/ToolboxKit/Adapters/WidgetSelfRepair.swift').exists() and (p/'Tests/RepairTests.swift').exists():
+            commands += [['xcrun','swiftc','-module-cache-path',modcache,'-swift-version','5','-parse-as-library',str(ROOT/'shared/ToolboxKit/Adapters/WidgetSelfRepair.swift'),'Tests/RepairTests.swift','-o',str(Path(tmp)/'repair')],[str(Path(tmp)/'repair')]]
         logs=[]
         for command in commands:
             r=subprocess.run(command,cwd=p,env=env,text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
@@ -68,11 +72,16 @@ def run(slug):
         return slug,True,'\n'.join(logs)
 def main():
     env,_=test_env()
+    subprocess.run(['python3','-B','scripts/sync_toolbox.py','--check'], cwd=ROOT, env=env, check=True)
+    subprocess.run(['python3','-B','scripts/test_release_preflight.py'], cwd=ROOT, env=env, check=True)
     settings=subprocess.run(['bash','shared/settings/Tests/run-settings-tests.sh'],cwd=ROOT,env=env,text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
-    failed=settings.returncode != 0
+    with tempfile.TemporaryDirectory(prefix='kit-tests-') as scratch:
+        kit = subprocess.run(['xcrun','swift','test','--package-path',str(ROOT/'shared/ToolboxKit'),
+                              '--scratch-path',scratch],cwd=ROOT,env=env)
+    failed=settings.returncode != 0 or kit.returncode != 0
     print(('FAIL ' if failed else 'PASS ')+'shared-settings',flush=True);print(settings.stdout,flush=True)
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-        for slug,ok,log in pool.map(run,['codex-resets','vpn-card','lunar-calendar','nikki-card','mac-vitals','desktop-toolbox']):
+        for slug,ok,log in pool.map(run,['codex-resets','vpn-card','lunar-calendar','nikki-card','mac-vitals','desktop-toolbox','api-usage','home-overview']):
             print(('PASS ' if ok else 'FAIL ')+slug,flush=True);print(log,flush=True);failed |= not ok
     raise SystemExit(1 if failed else 0)
 if __name__=='__main__':main()

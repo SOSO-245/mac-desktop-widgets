@@ -1,12 +1,19 @@
+import ToolboxKit
 import AppKit
 import SwiftUI
 
 /// Each process controls only its own desktop window. No accessibility, credentials or network access.
 @MainActor final class ToolboxBridge:NSObject {
     static let shared=ToolboxBridge()
-    static let command=Notification.Name("local.homeatlas.toolbox.command.v1")
+    #if TOOLBOX_TESTING
+    static let command = Notification.Name("test." + ProcessInfo.processInfo.environment["TOOLBOX_TEST_NONCE"]! + ".command")
+    #else
+    static let command = Notification.Name("local.homeatlas.toolbox.command.v1")
+    #endif
     private var showAction:((Bool)->Void)?;private var sizeAction:((String)->Void)?;private var smallWidthAction:(()->Double)?
-    private var timer:Timer?;private var moveWork:DispatchWorkItem?;private var applying=false
+    private let publisher = ToolboxPublisher()
+    private var started = false
+    private var moveWork:DispatchWorkItem?;private var applying=false
     private var tokens:[NSObjectProtocol]=[]
     private var id:String{Bundle.main.bundleIdentifier ?? ""}
     var panel:NSWindow? {NSApp.windows.first {w in
@@ -14,14 +21,13 @@ import SwiftUI
     }}
     var size:String{UserDefaults.standard.string(forKey:id=="local.homeatlas.FlClashMonitor" || id=="local.homeatlas.NikkiMonitor" || id=="local.homeatlas.MacVitals" ? "cardSize":"desktopCard.size") ?? "medium"}
     func start(show:@escaping(Bool)->Void,size:@escaping(String)->Void,smallWidth:(()->Double)?=nil) {
-        SuiteStartupBridge.shared.start()
-        showAction=show;sizeAction=size;smallWidthAction=smallWidth;guard timer==nil else{return}
+        if id != "local.homeatlas.HomeEnergy" { SuiteStartupBridge.shared.start() }
+        showAction=show;sizeAction=size;smallWidthAction=smallWidth;guard !started else{return};started=true
         DistributedNotificationCenter.default().addObserver(self,selector:#selector(receive(_:)),name:Self.command,object:nil)
         tokens.append(NotificationCenter.default.addObserver(forName:NSWindow.didMoveNotification,object:nil,queue:.main) {[weak self] n in
             Task{@MainActor in guard let self,let w=n.object as? NSWindow,w===self.panel,!self.applying,!CardPositionController.shared.managed else{return};self.scheduleSnap()}
         })
-        timer=Timer.scheduledTimer(withTimeInterval:2,repeats:true){[weak self] _ in Task{@MainActor in self?.publish()}}
-        DispatchQueue.main.async{self.publish()}
+        publisher.start { [weak self] in self?.snapshot() }
     }
     private func scheduleSnap(){moveWork?.cancel();let job=DispatchWorkItem{[weak self] in
         guard let self,!CardPositionController.shared.managed else{return};if NSEvent.pressedMouseButtons != 0 {self.scheduleSnap();return}
@@ -44,18 +50,23 @@ import SwiftUI
             if let v=u["transparency"] as? Double,v.isFinite{DesktopCardAppearance.shared.transparency=min(80,max(0,v))}
             if let glass=u["glass"] as? Bool{DesktopCardAppearance.shared.glass=glass}
             if let b=u["brightness"] as? Double,b.isFinite{DesktopCardAppearance.shared.brightness=min(100,max(-100,b))}
-        default:break
+        default:return
         }
-        publish()
+        publisher.publish(ack: true)
     }
     private func move(_ frame:NSRect){guard let p=panel else{return};moveWork?.cancel();applying=true;p.setFrame(frame,display:true)
         let key=id=="local.homeatlas.FlClashMonitor" ? "FlClashLiveCardFrame":id=="local.homeatlas.NikkiMonitor" ? "NikkiLiveCardFrame":id=="local.homeatlas.MacVitals" ? "VitalsFrame":"LiveDesktopCard.Frame"
         p.saveFrame(usingName:key);DispatchQueue.main.async{self.applying=false};publish()
     }
-    func publish(){guard let p=panel,ToolModule.all.contains(where:{$0.id==id}) else{return}
-        let s=CardPresence(id:id,updated:Date(),visible:p.isVisible,size:size,frame:CardPlacement(p.frame),glass:DesktopCardAppearance.shared.effectiveGlass,brightness:DesktopCardAppearance.shared.brightness,transparency:DesktopCardAppearance.shared.transparency,smallWidth:smallWidthAction?())
-        let folder=GridPreferences.folder.appendingPathComponent("status");try? FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
-        if let data=try? JSONEncoder().encode(s){try? data.write(to:folder.appendingPathComponent(id+".json"),options:.atomic)}
+    func publish() { publisher.publish() }
+
+    private func snapshot() -> CardPresence? {
+        guard let p = panel, ToolModule.all.contains(where: { $0.id == id }) else { return nil }
+        let style = DesktopCardAppearance.shared
+        return CardPresence(id: id, updated: Date(), visible: p.isVisible, size: size,
+                            frame: CardPlacement(p.frame), glass: style.effectiveGlass,
+                            brightness: style.brightness, transparency: style.transparency,
+                            smallWidth: smallWidthAction?())
     }
     static func openToolbox(){let app=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/桌面工具箱.app");NSWorkspace.shared.open(app)}
 }

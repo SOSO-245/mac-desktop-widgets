@@ -45,6 +45,16 @@ import Foundation
         let prior = edit
         edit.selectSize("huge", for: "api"); edit.selectSize("small", for: "unknown")
         check(edit == prior, "invalid size and unknown targets ignored")
+        var guardrail = ReflowGuard()
+        func reflow(_ width: Double) -> Bool {
+            guardrail.shouldApply(sizes: ["a":"small"], dimensions: ["a":NSSize(width:width,height:164)],
+                                  expectedSizes: ["a":"small"], expectedDimensions: ["a":NSSize(width:164,height:164)])
+        }
+        check(!reflow(164), "matching snapshot never triggers layout")
+        check(reflow(220), "new dimensions trigger auto layout")
+        check(!reflow(220), "same rejected layout is not resent")
+        check(reflow(230), "a second real change can retry")
+        check(!reflow(164) && reflow(230), "recovery clears the duplicate guard")
         print("PASS \(checks) selection, readiness and preview preservation checks; no applications or cards changed")
     }
 }

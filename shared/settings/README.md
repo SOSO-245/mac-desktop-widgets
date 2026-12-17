@@ -10,10 +10,11 @@ not create a second data store, request a permission, change a connection, or re
 existing preferences. Navigation has its own `settings.selectedPage.v1` key in
 each application's existing defaults domain.
 
-`scripts/sync_shared_settings.py` distributes these four files into the independent
-projects so each source package can still build on its own. Its `--check` mode
-rejects divergent copies. `shared/updater/AppUpdater.swift` remains a checked copy
-for existing updater tooling. Make shared changes here, then synchronize.
+The settings synchronization script distributes AppSettings, MenuCustomization
+and StatusPopover to projects with the same interface. Use
+`python3 scripts/sync_shared_settings.py --check` to detect drift.
+The shared Sparkle interface lives in `shared/ToolboxKit/Adapters/AppUpdater.swift`.
+The build scripts compile that adapter directly.
 
 Display controls save immediately. Connection credentials and server changes keep
 their original explicit validation and save action. Visited settings pages retain

@@ -1,3 +1,4 @@
+import ToolboxKit
 import AppKit
 @main struct BridgeTests {
     @MainActor static func main() throws {

@@ -1,6 +1,8 @@
 # 构建与测试
 
-需要 macOS 14+、完整 Xcode（包含 macOS SDK）、Python 3。仅 VPN 卡片可仅用 Command Line Tools 构建；含 WidgetKit 的项目需要完整 Xcode。节气生成工具需 Node.js，但常规构建直接使用已生成数据。
+需要 macOS 14 及以上、Python 3、SwiftPM 和 macOS SDK。完整 Xcode 可构建全部工程。部分项目支持使用 Command Line Tools 构建，请核对对应的 `build.py` 及小组件元数据。节气生成工具需 Node.js，常规构建使用已生成数据。
+
+请保留 `projects/` 和 [shared/ToolboxKit](../shared/ToolboxKit/README.md) 的相对目录。八个主程序通过 SwiftPM 链接同一份本地静态包。构建脚本按需加入窗口、菜单、更新和自检适配文件。单独复制一款应用的 Sources 目录将缺少依赖。更新组件仍使用各应用独立的配置。
 
 在任意子项目目录运行：
 
@@ -10,11 +12,15 @@ python3 build.py
 
 安装包输出到该目录 `交付/`。默认只构建，不修改已安装的应用。`--install` 才安装；VPN/Nikki 已存在同名应用时会停止，需先妥善备份。普通用户可手动拖入应用程序。
 
-构建脚本会生成 Xcode 工程和 plist。首次使用 `python3 build.py --generate-only` 可只生成万年历或 Codex 重置的工程。所有包仅临时签名；正式发行请自行配置合法 Developer ID、签名授权与公证。
+构建脚本会生成 Xcode 工程和 plist。家庭概览、万年历和 Codex 重置可用 `python3 build.py --generate-only` 准备本地依赖并生成工程。路径变动或清理临时构建目录后需重新生成。默认构建使用临时签名。正式发行请自行配置合法 Developer ID、签名授权与公证。
 
 ## 测试
 
-在仓库根运行 `python3 scripts/test_all.py`。测试包括：
+在仓库根运行 `python3 -B scripts/test_all.py`，覆盖共享包、八个应用的隔离检查和公开发行预检的离线测试。在线核对已发布的签名更新清单另见 [UPDATES](UPDATES.md)。
+
+运行 `python3 scripts/sync_toolbox.py --check` 检查是否遗留旧副本。可加 `--local-workspace <自用工作目录>` 逐文件核对两套共享代码。这个命令只检查差异。
+
+部分回归范围如下。
 
 - 万年历：日期、农历、节气、调休、生日提醒、重复规则与返回今日计时；另含合成天气、同步冲突合并和隔离文件读写，含天文台数据对照。
 - Codex 重置：缓存、网络模拟、倒计时、导航语义、互动计数和模拟请求；不发送真实感谢。

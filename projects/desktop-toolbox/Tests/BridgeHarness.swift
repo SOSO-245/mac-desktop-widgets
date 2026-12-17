@@ -1,3 +1,4 @@
+import ToolboxKit
 import AppKit
 import SwiftUI
 @MainActor final class AppSettingsController {static let shared=AppSettingsController();var page:String?;func show(_ p:String?){page=p}}
@@ -27,6 +28,26 @@ import SwiftUI
   precondition(!panel.isVisible)
   let file=GridPreferences.folder.appendingPathComponent("status/local.homeatlas.ToolboxTest.json")
   let s=try! JSONDecoder().decode(CardPresence.self,from:Data(contentsOf:file));precondition(s.frame.rect==panel.frame && s.transparency==45)
+  let id = "local.homeatlas.ToolboxTest"
+  let cache = ToolboxPresenceCache.shared
+  let startup = GridPreferences.folder.appendingPathComponent("startup/" + id + ".json")
+  let before = try! Data(contentsOf: file)
+  let startBefore = try! Data(contentsOf: startup)
+  var replies = 0
+  let token = SuiteStartupBridge.observe { _ in replies += 1 }
+  defer { DistributedNotificationCenter.default().removeObserver(token) }
+  for _ in 0..<6 {
+    cache.request()
+    SuiteStartupBridge.shared.publish()
+    RunLoop.main.run(until: Date().addingTimeInterval(2))
+    precondition(cache.fresh(id: id, maxAge: 3)?.frame.rect == panel.frame)
+  }
+  precondition(replies > 0 && (try! Data(contentsOf: startup)) == startBefore)
+  precondition((try! Data(contentsOf: file)) == before)
+  send("appearance", ["brightness":-10.0])
+  precondition((try! Data(contentsOf: file)) != before)
+  precondition(cache.fresh(id: id, maxAge: 2)?.brightness == -10)
+  print("PASS: 12 seconds of layout and startup replies, zero idle rewrites, subsequent change acknowledged")
   print("BridgeHarness: show, size, placement, appearance, bounds, target isolation, settings and status passed; no visible windows or real app state touched")
  }
 }

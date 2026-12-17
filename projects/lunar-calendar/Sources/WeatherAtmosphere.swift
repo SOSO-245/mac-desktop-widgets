@@ -1,4 +1,10 @@
 import SwiftUI
+#if canImport(ToolboxKit)
+import ToolboxKit
+#else
+// WidgetKit and stand-alone render tests do not link the desktop package.
+private typealias CardAnimationTimeline = TimelineView
+#endif
 import AppKit
 
 enum WeatherScene:String,CaseIterable,Identifiable {
@@ -44,7 +50,7 @@ struct WeatherAtmosphere:View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body:some View {
         if scene != .none {
-            TimelineView(.animation(minimumInterval:1.0/24,paused:reduceMotion || fixedTime != nil)) { timeline in
+            CardAnimationTimeline(.animation(minimumInterval:1.0/24,paused:reduceMotion || fixedTime != nil)) { timeline in
                 Canvas { context,size in
                     let t=reduceMotion ? 0:(fixedTime ?? timeline.date.timeIntervalSinceReferenceDate)
                     let w=size.width,h=size.height

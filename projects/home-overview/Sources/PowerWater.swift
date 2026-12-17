@@ -1,4 +1,10 @@
 import SwiftUI
+#if canImport(ToolboxKit)
+import ToolboxKit
+#else
+// WidgetKit and stand-alone render tests do not link the desktop package.
+private typealias CardAnimationTimeline = TimelineView
+#endif
 import AppKit
 enum DuckSprite {
  static let images:[String:NSImage] = Dictionary(uniqueKeysWithValues:["duck-ai","duck-spring","duck-summer","duck-winter","duck-rain","duck-snow","duck-skeleton","duck-swan","duck-birthday","duck-swan-birthday","duck-rain-wet","duck-basketball","duck-football","duck-swan-spring","duck-swan-summer","duck-swan-winter","duck-swan-rain","duck-swan-snow","duck-swan-skeleton"].compactMap { name in
@@ -184,7 +190,7 @@ struct PowerWater:View {
  }
  var body:some View {
   GeometryReader { proxy in
-   TimelineView(.animation(minimumInterval:1.0/24,paused:!animated || reduceMotion)) { timeline in
+   CardAnimationTimeline(.animation(minimumInterval:1.0/24,paused:!animated || reduceMotion)) { timeline in
     let now=timeline.date,appearance=style(now),t=now.timeIntervalSinceReferenceDate
     let current=animated && !reduceMotion ? progress.value(at:ProcessInfo.processInfo.systemUptime):share
     WaterDuck(share:current,time:animated && !reduceMotion ? t:0,controlOnLeft:controlOnLeft,character:character,birthday:interactive && BirthdayBadgeSignal.current(at:now),style:appearance,
@@ -249,6 +255,11 @@ struct WaterFrameReporter:NSViewRepresentable {
  var lastImpact:Double=0
  var report:(CGRect)->Void
  func makeNSView(context:Context)->Reporter {Reporter()}
+ static func dismantleNSView(_ view:Reporter,coordinator:()) {
+  #if canImport(ToolboxKit)
+  view.publisher.attach(nil)
+  #endif
+ }
  func updateNSView(_ view:Reporter,context:Context) {view.report=report;view.pointing=pointing;view.lastImpact=lastImpact;view.window?.invalidateCursorRects(for:view);DispatchQueue.main.async{view.publish()}}
  final class Reporter:NSView {
   var report:((CGRect)->Void)?
@@ -260,6 +271,9 @@ struct WaterFrameReporter:NSViewRepresentable {
   deinit {if let mouseMonitor {NSEvent.removeMonitor(mouseMonitor)}}
   override func viewDidMoveToWindow() {
    super.viewDidMoveToWindow()
+   #if canImport(ToolboxKit)
+   publisher.attach(window?.identifier?.rawValue == "LiveDesktopCard" ? window : nil)
+   #endif
    if let mouseMonitor {NSEvent.removeMonitor(mouseMonitor);self.mouseMonitor=nil}
    guard let window else{return}
    window.acceptsMouseMovedEvents=true
@@ -290,20 +304,28 @@ struct WaterFrameReporter:NSViewRepresentable {
   override func cursorUpdate(with event:NSEvent) {updatePointer()}
   override func mouseExited(with event:NSEvent) {if pointerOwned {NSCursor.arrow.set();pointerOwned=false}}
   override func resetCursorRects(){if pointing {addCursorRect(bounds,cursor:DuckPointer.cursor)}}
-  var last=Date.distantPast
+  #if canImport(ToolboxKit)
+  lazy var publisher = CardWaterPublisher(id: "local.homeatlas.HomeEnergy") { [weak self] in
+   guard let self, let rect = self.waterRect() else { return nil }
+   self.report?(rect)
+   return (rect, self.lastImpact)
+  }
+  #endif
   override func hitTest(_ point:NSPoint)->NSView? {nil}
   override func layout(){super.layout();publish()}
-  func publish() {
-   guard let window,window.isVisible,window.identifier?.rawValue=="LiveDesktopCard",bounds.width>0,bounds.height>20 else{return}
+  func waterRect() -> CGRect? {
+   guard let window,window.isVisible,window.identifier?.rawValue=="LiveDesktopCard",bounds.width>0,bounds.height>20 else{return nil}
    let rect=window.convertToScreen(convert(bounds,to:nil))
    // Native screen coordinates have a bottom-left origin; only the lower water strip is wet.
    let water=CGRect(x:rect.minX,y:rect.minY,width:rect.width,height:15)
-   report?(water)
-   guard Date().timeIntervalSince(last)>1 else{return};last=Date()
-   let folder=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("HomeAtlasToolbox/status")
-   try? FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
-   let data:[String:Double]=["x":water.minX,"y":water.minY,"width":water.width,"height":water.height,"updated":last.timeIntervalSince1970,"lastImpact":max(0,lastImpact)]
-   if let bytes=try? JSONSerialization.data(withJSONObject:data){try? bytes.write(to:folder.appendingPathComponent("home-water.json"),options:.atomic)}
+   return water
+  }
+  func publish() {
+   #if canImport(ToolboxKit)
+   publisher.refresh()
+   #else
+   if let water = waterRect() { report?(water) }
+   #endif
   }
  }
 }

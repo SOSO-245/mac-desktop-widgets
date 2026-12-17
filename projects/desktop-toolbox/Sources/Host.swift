@@ -1,3 +1,4 @@
+import ToolboxKit
 import AppKit
 import SwiftUI
 import ServiceManagement
@@ -11,7 +12,17 @@ import ServiceManagement
     @Published var snap=true
     @Published var automatic=false
     @Published var note="先预览，再应用。不会改变卡片内容或数据连接。"
-    @Published var busy=false
+    @Published var busy = false {
+        didSet {
+            if oldValue && !busy {
+                updateLease()
+                if deferredReflow { schedulePoll() }
+            }
+        }
+    }
+    private var deferredReflow = false
+    private var reflowGuard = ReflowGuard()
+    private var lastRunning = Set<String>()
     @Published var unifiedAppearance=false
     @Published var glass=true
     @Published var brightness = -45.0
@@ -19,7 +30,11 @@ import ServiceManagement
     @Published var hideExcluded=UserDefaults.standard.object(forKey:"hideExcluded") as? Bool ?? true
     @Published var zoomToCards=true
     @Published var undoAvailable=false
-    private var timer:Timer?
+    private let presence = ToolboxPresenceCache.shared
+    private var timer: Timer?
+    private var refreshPending = false
+    private var previewVisible = false
+    private var observing: [NSObjectProtocol] = []
     private var discovery=ToolboxSelectionDiscovery()
     @Published var edited=false
     private var appliedOrder:[String]=[]
@@ -54,23 +69,77 @@ import ServiceManagement
             transparency=draft.transparency;zoomToCards=draft.zoomToCards;edited=true
         }
         if let d=try? Data(contentsOf:GridPreferences.folder.appendingPathComponent("undo.json")),let u=try? JSONDecoder().decode([String:CardPresence].self,from:d){undo=u;undoAvailable = !u.isEmpty}
-        poll();timer=Timer.scheduledTimer(withTimeInterval:2,repeats:true){[weak self] _ in Task{@MainActor in self?.poll()}}
-    }
-    func poll(){
-        var fresh:[String:CardPresence]=[:]
-        for m in ToolModule.all where running.contains(m.id) {
-            let url=GridPreferences.folder.appendingPathComponent("status/"+m.id+".json")
-            if let d=try? Data(contentsOf:url),d.count<8192,let s=try? JSONDecoder().decode(CardPresence.self,from:d),s.id==m.id,s.frame.valid,Date().timeIntervalSince(s.updated)<10 {fresh[m.id]=s}
+        presence.onUpdate = { [weak self] in self?.schedulePoll() }
+        for event in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification,
+                      NSWorkspace.didWakeNotification, NSWorkspace.activeSpaceDidChangeNotification] {
+            observing.append(NSWorkspace.shared.notificationCenter.addObserver(forName: event, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.refreshLayout() }
+            })
         }
-        states=fresh
-        let added=discovery.discover(fresh.mapValues(\.visible),frozen:edited || !lastAppliedSizes.isEmpty)
-        selected.formUnion(added)
-        for id in added {sizes[id]=fresh[id]?.size}
-        for (id,s) in fresh where sizes[id]==nil {sizes[id]=s.size}
-        if automatic && GridPreferences.read().automatic && !busy && !lastAppliedSizes.isEmpty && selected==Set(lastAppliedSizes.keys) && order==appliedOrder && screenIndex==appliedScreen && edge==appliedEdge && selected.allSatisfy({fresh[$0] != nil && sizes[$0]==lastAppliedSizes[$0]}) {
-            let live=fresh.filter{selected.contains($0.key)}.mapValues(\.size)
-            let dimensions=fresh.filter{selected.contains($0.key)}.mapValues{$0.frame.rect.size}
-            if live != lastAppliedSizes || dimensions != lastAppliedDimensions {sizes.merge(live){_,new in new};apply(saveUndo:false)}
+        refreshLayout()
+    }
+    func setPreviewVisible(_ visible: Bool) {
+        previewVisible = visible
+        if visible { refreshLayout() }
+        updateLease()
+    }
+    private func updateLease() {
+        let need = (previewVisible && NSApp?.windows.contains { $0.identifier?.rawValue == "ToolboxMain" && $0.occlusionState.contains(.visible) } == true)
+            || (automatic && !lastAppliedSizes.isEmpty)
+        if !need { timer?.invalidate(); timer = nil; return }
+        guard timer == nil else { return }
+        // Only an active preview or applied auto-layout needs liveness between events.
+        timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refreshLayout() }
+        }
+    }
+    func refreshLayout() {
+        updateLease()
+        presence.request()
+        poll()
+    }
+    private func schedulePoll() {
+        guard !refreshPending else { return }
+        refreshPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+            self?.refreshPending = false
+            self?.poll()
+        }
+    }
+    func poll(allowReflow: Bool = true) {
+        var fresh: [String: CardPresence] = [:]
+        let liveIDs = running
+        for module in ToolModule.all where liveIDs.contains(module.id) {
+            fresh[module.id] = presence.fresh(id: module.id, maxAge: 10)
+        }
+        let changed = states.count != fresh.count || fresh.contains { id, value in
+            states[id]?.sameLayout(as: value) != true
+        }
+        // Timestamps are used for acknowledgments, not for invalidating SwiftUI views.
+        let runningCards = liveIDs.intersection(ToolModule.all.map(\.id))
+        if runningCards != lastRunning {
+            lastRunning = runningCards
+            objectWillChange.send()
+        }
+        if changed {
+            states = fresh
+            let added = discovery.discover(fresh.mapValues(\.visible), frozen: edited || !lastAppliedSizes.isEmpty)
+            if !added.isEmpty { selected.formUnion(added) }
+            for (id, s) in fresh where added.contains(id) || sizes[id] == nil { sizes[id] = s.size }
+        }
+        guard automatic, !lastAppliedSizes.isEmpty, allowReflow, changed || deferredReflow else { return }
+        if busy { deferredReflow = true; return }
+        deferredReflow = false
+        guard selected == Set(lastAppliedSizes.keys), order == appliedOrder, screenIndex == appliedScreen,
+              edge == appliedEdge, selected.allSatisfy({ fresh[$0] != nil && sizes[$0] == lastAppliedSizes[$0] }),
+              GridPreferences.read().automatic else { return }
+        let cards = fresh.filter { selected.contains($0.key) }
+        let live = cards.mapValues(\.size)
+        let dimensions = cards.mapValues { $0.frame.rect.size }
+        if reflowGuard.shouldApply(sizes: live, dimensions: dimensions,
+                                   expectedSizes: lastAppliedSizes, expectedDimensions: lastAppliedDimensions) {
+            sizes.merge(live) { _, new in new }
+            apply(saveUndo: false)
         }
     }
     func dimensions(_ id:String)->NSSize {
@@ -116,16 +185,18 @@ import ServiceManagement
     func setVisible(_ id:String,_ visible:Bool){send(id,visible ? "show":"hide")}
     func appearanceCommand(_ id:String){send(id,"appearance",["glass":glass,"brightness":brightness,"transparency":transparency])}
     func applyAppearanceOnly(){
+        poll(allowReflow: false)
         guard ready,!busy else{return}
+        let sentAt = Date()
         undo=states.filter{selected.contains($0.key)};saveUndoRecord()
         for id in selected{appearanceCommand(id)}
         note="已发送外观设置，正在核对…";busy=true
-        DispatchQueue.main.asyncAfter(deadline:.now()+2.5){self.poll();let ok=self.selected.allSatisfy{id in guard let s=self.states[id] else{return false};return s.brightness==self.brightness && s.transparency==self.transparency && (s.glass==self.glass || id=="local.homeatlas.LunarCalendar")};self.note=ok ? "外观已更新并核对，卡片位置保持不变。":"部分卡片未确认外观，请检查软件是否已更新。";self.busy=false}
+        DispatchQueue.main.asyncAfter(deadline:.now()+2.5){self.poll();let ok=self.selected.allSatisfy{id in guard let s=self.presence.fresh(id:id,maxAge:10),s.updated >= sentAt else{return false};return s.brightness==self.brightness && s.transparency==self.transparency && (s.glass==self.glass || id=="local.homeatlas.LunarCalendar")};self.note=ok ? "外观已更新并核对，卡片位置保持不变。":"部分卡片未确认外观，请检查软件是否已更新。";self.busy=false}
     }
     func saveUndoRecord(){undoAvailable=true;try? FileManager.default.createDirectory(at:GridPreferences.folder,withIntermediateDirectories:true);if let d=try? JSONEncoder().encode(undo){try? d.write(to:GridPreferences.folder.appendingPathComponent("undo.json"),options:.atomic)}}
     func takeOverCurrentPositions() {
         guard !busy else { return }
-        poll()
+        poll(allowReflow: false)
         var saved = Set<String>()
         var failed = Set<String>()
         for (id, state) in states {
@@ -139,6 +210,7 @@ import ServiceManagement
         if !failed.isEmpty { note += "未能保存：" + names(failed) + "。" }
     }
     func apply(saveUndo:Bool=true){
+        if saveUndo { poll(allowReflow: false); reflowGuard = ReflowGuard() }
         let target=placements
         let toHide=hideExcluded ? excludedVisible:Set<String>()
         guard !busy,(!selected.isEmpty || !toHide.isEmpty),target.count==selected.count,selected.allSatisfy({states[$0] != nil}) else {note="屏幕空间不足或部分软件尚未启动，请调整尺寸或选择。";return}
@@ -146,14 +218,22 @@ import ServiceManagement
         appliedOrder=order;appliedScreen=screenIndex;appliedEdge=edge
         if saveUndo {undo=states.filter{selected.contains($0.key) || toHide.contains($0.key)};undoAvailable=true;try? FileManager.default.createDirectory(at:GridPreferences.folder,withIntermediateDirectories:true);if let d=try? JSONEncoder().encode(undo){try? d.write(to:GridPreferences.folder.appendingPathComponent("undo.json"),options:.atomic)}}
         let a=area.insetBy(dx:20,dy:20);var p=GridPreferences.read();p.snap=snap;p.automatic=automatic;p.anchorX=edge=="right" ? a.maxX-344:a.minX;p.anchorTop=a.maxY;p.save()
+        let sentAt = Date()
         for id in toHide {send(id,"hide")}
         for id in selected{send(id,"size",["size":sizes[id] ?? "medium"]);send(id,"show");if unifiedAppearance{appearanceCommand(id)}}
         DispatchQueue.main.asyncAfter(deadline:.now()+0.35){
+            let placedAt = Date()
             for (id,r) in target {self.send(id,"place",["x":r.minX,"y":r.minY])}
-            self.lastAppliedSizes=Dictionary(uniqueKeysWithValues:self.selected.map{($0,self.sizes[$0] ?? "medium")});self.lastAppliedDimensions=target.mapValues(\.size);self.note="正在核对实际位置…"
+            self.lastAppliedSizes=Dictionary(uniqueKeysWithValues:self.selected.map{($0,self.sizes[$0] ?? "medium")});self.lastAppliedDimensions=target.mapValues(\.size);self.updateLease();self.note="正在核对实际位置…"
             DispatchQueue.main.asyncAfter(deadline:.now()+2.5){
                 self.poll()
-                let verified=toHide.allSatisfy{self.states[$0]?.visible == false} && target.allSatisfy {id,r in guard let actual=self.states[id]?.frame.rect else{return false};return abs(actual.minX-r.minX)<2 && abs(actual.minY-r.minY)<2 && abs(actual.width-r.width)<2 && abs(actual.height-r.height)<2}
+                let verified=toHide.allSatisfy { id in
+                    guard let s = self.presence.fresh(id: id, maxAge: 10) else { return false }
+                    return s.updated >= sentAt && !s.visible
+                } && target.allSatisfy {id,r in
+                    guard let s = self.presence.fresh(id: id, maxAge: 10), s.updated >= placedAt, s.visible else{return false}
+                    let actual = s.frame.rect
+                    return abs(actual.minX-r.minX)<2 && abs(actual.minY-r.minY)<2 && abs(actual.width-r.width)<2 && abs(actual.height-r.height)<2}
                 self.note=verified ? "已排列："+self.names(Set(target.keys))+(toHide.isEmpty ? "。":"；已隐藏："+self.names(toHide)+"。"):"部分卡片未完成排列，请检查是否已更新并启动；可恢复上次位置。"
                 self.busy=false
             }
@@ -269,7 +349,9 @@ struct ToolboxView:View {
                     Text(model.note).font(.callout).foregroundStyle(.secondary)
                 }.padding(24).disabled(model.busy)
             }.frame(width:380)
-        }.tabItem {Label("桌面排列",systemImage:"rectangle.3.group")}
+        }.onAppear { model.setPreviewVisible(true) }
+         .onDisappear { model.setPreviewVisible(false) }
+         .tabItem {Label("桌面排列",systemImage:"rectangle.3.group")}
         }.frame(minWidth:850,minHeight:720).preferredColorScheme(.dark)
             .onChange(of:model.draft){_,_ in model.saveDraft()}
             .onChange(of:model.hideExcluded){_,value in UserDefaults.standard.set(value,forKey:"hideExcluded")}
@@ -280,12 +362,15 @@ struct ToolboxView:View {
     func applicationDidFinishLaunching(_ n:Notification){
         NSApp.setActivationPolicy(.regular)
         window=NSWindow(contentRect:NSRect(x:0,y:0,width:980,height:820),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false);window.title="桌面工具箱";window.isReleasedWhenClosed=false;window.minSize=NSSize(width:850,height:720);window.contentView=NSHostingView(rootView:ToolboxView(model:model));window.center();window.setFrameAutosaveName("ToolboxWindow")
+        window.identifier = NSUserInterfaceItemIdentifier("ToolboxMain")
+        NotificationCenter.default.addObserver(self, selector: #selector(windowChanged), name: NSWindow.didChangeOcclusionStateNotification, object: window)
         status=NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength);status.button?.image=NSImage(systemSymbolName:"square.grid.2x2",accessibilityDescription:"桌面工具箱");status.button?.target=self;status.button?.action=#selector(show)
         AppUpdater.shared.attach(to:status)
         SuiteUpdates.shared.start()
         SuiteStartupBridge.shared.start()
         let menu=NSMenu();let app=NSMenuItem();menu.addItem(app);app.submenu=NSMenu();let quit=NSMenuItem(title:"退出桌面工具箱",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q");app.submenu?.addItem(quit);NSApp.mainMenu=menu;show()
     }
+    @objc func windowChanged() { model.refreshLayout() }
     @objc func show(){window.makeKeyAndOrderFront(nil);NSApp.activate(ignoringOtherApps:true)}
     func applicationShouldHandleReopen(_ s:NSApplication,hasVisibleWindows f:Bool)->Bool{show();return false}
 }

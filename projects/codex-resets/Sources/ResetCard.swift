@@ -1,4 +1,10 @@
 import SwiftUI
+#if canImport(ToolboxKit)
+import ToolboxKit
+#else
+// WidgetKit and stand-alone render tests do not link the desktop package.
+private typealias CardAnimationTimeline = TimelineView
+#endif
 
 extension ResetPlatform {
     /// Unified accent color shared by the heart reactions, electric border, and alert highlights.
@@ -39,7 +45,7 @@ struct ResetElectricBorder: View {
     // Fixed time is used only for deterministic, offline render verification.
     var fixedTime: Double? = nil
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: fixedTime != nil)) { timeline in
+        CardAnimationTimeline(.animation(minimumInterval: 1.0 / 30, paused: fixedTime != nil)) { timeline in
             Canvas { context, size in
                 let time = fixedTime ?? timeline.date.timeIntervalSinceReferenceDate
                 let path = Self.electricPath(size: size, radius: cornerRadius, time: time)

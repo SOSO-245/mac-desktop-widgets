@@ -11,6 +11,10 @@ import tempfile
 import zipfile
 
 import updater_build
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'shared/ToolboxKit'))
+import toolbox_build as kit
 
 ROOT = Path(__file__).resolve().parent
 NAME = 'FlClash 实时卡片'
@@ -29,7 +33,7 @@ def main():
     resources = app / 'Contents/Resources'
     macos.mkdir(parents=True)
     resources.mkdir(parents=True)
-    info = dict(CFBundleDevelopmentRegion='zh_CN', CFBundleName=NAME,
+    info = dict(ToolboxProtocolVersion=2, CFBundleDevelopmentRegion='zh_CN', CFBundleName=NAME,
                 CFBundleDisplayName=NAME, CFBundleExecutable='FlClashLive',
                 CFBundleIdentifier=BUNDLE, CFBundlePackageType='APPL',
                 CFBundleShortVersionString='1.4.8',
@@ -45,13 +49,13 @@ def main():
     sdk = subprocess.check_output(['xcrun', '--sdk', 'macosx', '--show-sdk-path'], text=True).strip()
     modcache = stage / 'ModuleCache'
     modcache.mkdir(parents=True, exist_ok=True)
-    sources = sorted((ROOT / 'Sources').glob('*.swift'))
+    sources = kit.sources(ROOT, desktop=True)
     binaries = []
     for arch in ('arm64', 'x86_64'):
         binary = stage / ('FlClashLive-' + arch)
         run('xcrun', 'swiftc', '-module-cache-path', modcache, '-swift-version', '5', '-O', '-parse-as-library',
             '-target', arch + '-apple-macosx14.0', '-sdk', sdk,
-            *sources, *updater_build.compile_flags(ROOT), '-o', binary)
+            *sources, *kit.flags(arch), *updater_build.compile_flags(ROOT), '-o', binary)
         binaries.append(binary)
     run('lipo', '-create', *binaries, '-output', macos / 'FlClashLive')
     run('xattr', '-cr', app)

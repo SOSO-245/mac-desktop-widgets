@@ -3,12 +3,16 @@
 import argparse, datetime, hashlib, json, pathlib, plistlib, subprocess, sys, tempfile
 
 import updater_build
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'shared/ToolboxKit'))
+import toolbox_build as kit
 
 ROOT = pathlib.Path(__file__).resolve().parent
 PROJECT = ROOT / 'HomeAtlas.xcodeproj'
 VERSION = '2.4.7'
 APP_NAME = '家庭概览'
-APP_FILES = ['ToolboxShared.swift', 'ToolboxBridge.swift', 'AppSettings.swift', 'LiveDesktopCard.swift', 'AppUpdater.swift', 'StatusPopover.swift', 'WidgetSelfRepair.swift', 'MenuCustomization.swift', 'Model.swift', 'EnergyCard.swift', 'PowerWater.swift', 'Host.swift', 'Garage.swift',
+APP_FILES = ['ToolboxBridge.swift', 'CardUpdateMenu.swift', 'AppSettings.swift', 'LiveDesktopCard.swift', 'AppUpdater.swift', 'StatusPopover.swift', 'WidgetSelfRepair.swift', 'MenuCustomization.swift', 'Model.swift', 'EnergyCard.swift', 'PowerWater.swift', 'Host.swift', 'Garage.swift',
              'DashboardData.swift', 'DashboardView.swift', 'ClimateHistory.swift',
              'OverviewService.swift', 'OverviewWindowView.swift']
 WIDGET_FILES = ['Model.swift', 'EnergyCard.swift', 'PowerWater.swift', 'Widget.swift']
@@ -34,7 +38,7 @@ def unregister_build_product(app):
 def generate_project():
     PROJECT.mkdir(exist_ok=True)
     for name in ALL_FILES:
-        obj(name, d({'isa':'PBXFileReference','lastKnownFileType':'sourcecode.swift','path':q('Sources/' + name),'sourceTree':q('<group>')}))
+        obj(name, d({'isa':'PBXFileReference','lastKnownFileType':'sourcecode.swift','path':q(kit.project_path(ROOT, name)),'sourceTree':q('<group>')}))
     obj('app-product',d({'isa':'PBXFileReference','explicitFileType':'wrapper.application','path':q(APP_NAME + '.app'),'sourceTree':'BUILT_PRODUCTS_DIR'}))
     obj('widget-product',d({'isa':'PBXFileReference','explicitFileType':'wrapper.app-extension','path':q('HomeEnergyWidget.appex'),'sourceTree':'BUILT_PRODUCTS_DIR'}))
     obj('products',d({'isa':'PBXGroup','children':arr([ref('app-product'),ref('widget-product')]),'name':'Products','sourceTree':q('<group>')}))
@@ -73,7 +77,9 @@ def generate_project():
                     'ASSETCATALOG_COMPILER_APPICON_NAME':'AppIcon','SWIFT_VERSION':'5.0','MACOSX_DEPLOYMENT_TARGET':'14.0','SDKROOT':'macosx',
                     'GENERATE_INFOPLIST_FILE':'NO','ENABLE_HARDENED_RUNTIME':'NO',
                     'SWIFT_EMIT_LOC_STRINGS':'YES','ALWAYS_SEARCH_USER_PATHS':'NO','SKIP_INSTALL':'YES' if target == 'widget' else 'NO'}
-        if target == 'app': settings.update(updater_build.xcode_settings(ROOT, q))
+        if target == 'app':
+            settings.update(updater_build.xcode_settings(ROOT, q))
+            kit.xcode(settings, q, ('arm64',))
         if target == 'widget': settings['APPLICATION_EXTENSION_API_ONLY'] = 'YES'
         configs = [obj(target+'-'+c,d({'isa':'XCBuildConfiguration','buildSettings':d(settings),'name':c})) for c in ['Debug','Release']]
         obj(target+'-configs',d({'isa':'XCConfigurationList','buildConfigurations':arr(configs),'defaultConfigurationIsVisible':'0','defaultConfigurationName':'Release'}))
@@ -98,7 +104,7 @@ def generate_project():
               'CFBundleExecutable':'$(EXECUTABLE_NAME)','CFBundleIdentifier':'$(PRODUCT_BUNDLE_IDENTIFIER)',
               'CFBundleName':APP_NAME,'CFBundleIconName':'AppIcon','CFBundleIconFile':'AppIcon','LSMinimumSystemVersion':'14.0',
               'NSAppTransportSecurity':{'NSAllowsArbitraryLoads':True,'NSAllowsLocalNetworking':True}}
-    app = dict(common,CFBundlePackageType='APPL',CFBundleDisplayName=APP_NAME,LSUIElement=True,NSPrincipalClass='NSApplication',
+    app = dict(common, ToolboxProtocolVersion=2,CFBundlePackageType='APPL',CFBundleDisplayName=APP_NAME,LSUIElement=True,NSPrincipalClass='NSApplication',
                CFBundleURLTypes=[{'CFBundleURLName':'HomeAtlas','CFBundleURLSchemes':['homeenergy','homeatlas']}],
                NSLocalNetworkUsageDescription='只读访问你配置的 Home Assistant，用于显示家庭概览与桌面小组件。')
     widget = dict(common,CFBundlePackageType='XPC!',CFBundleDisplayName=APP_NAME,NSExtension={'NSExtensionPointIdentifier':'com.apple.widgetkit-extension'})
@@ -114,9 +120,9 @@ def main():
     args = parser.parse_args()
     if args.generate_only and args.install:
         parser.error('--generate-only cannot be combined with --install')
-    required = [ROOT / 'Sources' / name for name in ALL_FILES]
+    required = [kit.source(ROOT, name) for name in ALL_FILES]
     required += [ROOT / 'Assets/AppIcon.icns', ROOT / 'Resources/charging-model.js', ROOT / 'Resources/glass-ribbons.png', ROOT / 'Resources/duck-ai.png'] + [ROOT / ('Resources/duck-'+s+'.png') for s in ['spring','summer','winter','rain','snow','skeleton','cursor','swan','birthday','swan-birthday','rain-wet','basketball','football','swan-spring','swan-summer','swan-winter','swan-rain','swan-snow','swan-skeleton']]
-    missing = [str(path.relative_to(ROOT)) for path in required if not path.is_file()]
+    missing = [str(path) for path in required if not path.is_file()]
     if missing:
         raise SystemExit('Missing required files: ' + ', '.join(missing))
     generate_project()

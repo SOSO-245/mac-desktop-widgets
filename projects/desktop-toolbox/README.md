@@ -1,6 +1,6 @@
 # 桌面工具箱
 
-六款桌面卡片的统一入口：万年历、家庭概览、重置监测、Nikki、VPN 监测、Mac 实时监测。各软件仍独立运行和保存设置，工具箱只交换卡片尺寸、位置、可见状态等布局信息，不读取连接密钥或业务数据。
+工具箱统一管理万年历、家庭概览、重置监测、Nikki、VPN 监测、Mac 实时监测和 API 用量七款卡片。各软件仍独立运行和保存设置，工具箱只交换卡片尺寸、位置、可见状态等布局信息，不读取连接密钥或业务数据。
 
 ## 使用
 
@@ -15,12 +15,10 @@
 
 ## 开发与验证
 
-- `Sources/ToolboxShared.swift`：布局尺寸模型和纯布局算法。
-- `Sources/Host.swift`：桌面模拟、确认执行、位置回退、统一外观、应用入口。
-- 共同的 `ToolboxBridge.swift` 在六款应用内部操作其自己的窗口，通过本机通知交换布局命令。
-- `Assets/GenerateIcon.swift`：原创网格图标。
-- `python3 build.py`：生成 Apple Silicon、macOS 14+ 安装 ZIP；不自动安装、移动卡片或发布。
-- `xcrun swiftc -parse-as-library Sources/ToolboxShared.swift Tests/GridTests.swift -o /tmp/grid-tests && /tmp/grid-tests`：混合尺寸、换列、边界、负坐标显示器与吸附检查。
+- [ToolboxKit](../../shared/ToolboxKit/README.md) 提供布局、在线状态和窗口桥接。新版应用按变化写入快照，旧版读取端运行时按需保留心跳。
+- `Sources/Host.swift` 实现模拟桌面、确认排列、位置回退和统一外观。`SoftwareLibrary.swift` 管理软件和开机启动回执。家庭概览的登录启动由应用自身管理。
+- `python3 build.py` 编译主程序并生成安装包，默认不安装。
+- `python3 Tests/run_bridge.py` 在隔离环境验证布局回执和静止写入。仓库根目录的 `python3 scripts/test_all.py` 还覆盖混合尺寸、避障、换列、负坐标、选择和自动重排。
 
 本地状态位于用户 Application Support/HomeAtlasToolbox，包含布局元数据、上一次位置和可选网格设置。没有维护定时任务或额外系统权限。
 
