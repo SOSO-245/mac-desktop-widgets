@@ -2,7 +2,12 @@
 
 在一个 Mac 菜单栏应用中管理七张桌面卡片。可单开一张，也可以任意组合，重启后恢复上次选择。
 
-**[下载桌面工具箱统一版 2.0.7](https://github.com/SOSO-245/mac-desktop-widgets/releases/download/v2026.12.17-unified-r2/desktop-suite-macos.zip)**　适用于 Apple Silicon 和 macOS 14 或更高版本。
+**[下载桌面工具箱统一版 2.0.8](https://github.com/SOSO-245/mac-desktop-widgets/releases/download/v2026.12.17-unified-r3/desktop-suite-macos.zip)**　仅支持 Apple Silicon，需 macOS 14 或更高版本。
+
+## 2.0.8 新变化
+
+- 原登录过期后，在硅基流动官网重新登录，取消勾选「记住登录」，点击「仅本次使用」即可同步余额和本月账单。临时读数只保留在内存中。
+- 选择「结束本次登录」可恢复原连接和缓存。原登录已过期时仍需重新验证。
 
 ## 2.0.7 新变化
 
@@ -31,6 +36,6 @@
 
 ## 维护与反馈
 
-统一版由一个进程托管卡片。跨卡片的天气、生日提示和动画坐标在内存传递。关闭卡片会停止相应采集，设置和必要的业务缓存保存在本机。硅基流动的余额和账单依赖官网登录状态。请在 API 设置中打开「登录与账单」并保存登录。
+统一版由一个进程托管卡片。跨卡片的天气、生日提示和动画坐标在内存传递。关闭卡片会停止相应采集，设置和必要的业务缓存保存在本机。硅基流动的余额和账单依赖官网登录状态。请在 API 设置中打开「登录与账单」，按需选择「保存登录」或「仅本次使用」。
 
 [更新说明](docs/UPDATES.md) · [构建与测试](docs/BUILD.md) · [数据与权限](docs/PRIVACY.md) · [变更记录](CHANGELOG.md) · [第三方许可](THIRD-PARTY-NOTICES.md)

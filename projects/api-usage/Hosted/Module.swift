@@ -68,7 +68,7 @@ import DeskCore
                     Text("OpenAI · " + store.costText)
                     Text("Gemini · " + store.geminiPrimary)
                     Text("DeepSeek · " + store.balanceText)
-                    Text("硅基流动 · " + (store.snapshot.siliconBalance.map { money($0.value.amount, $0.value.currency) } ?? "—"))
+                    Text("硅基流动 · " + (store.displayedSilicon.siliconBalance.map { money($0.value.amount, $0.value.currency) } ?? "—"))
                     Text("预览使用示例数据，不读取连接信息。").foregroundStyle(.secondary)
                 }.padding().frame(maxWidth: .infinity, alignment: .leading)
             })

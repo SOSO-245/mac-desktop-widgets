@@ -16,7 +16,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 KIT = ROOT.parent / 'shared' / 'ToolboxKit'
-VERSION = '2.0.7'
+VERSION = '2.0.8'
 PROJECTS = {
     'Home': ('home-overview', 'HomeEnergy'),
     'Vitals': ('mac-vitals', 'MacVitals'),

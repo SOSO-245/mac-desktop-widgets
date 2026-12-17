@@ -94,6 +94,10 @@ struct Vault {
     let defaults: UserDefaults
     var onChange: (() -> Void)?
     private var keys: [String: String] = [:]
+    // persist() always encodes snapshot, even when unrelated providers refresh.
+    // Keep all amounts for a temporary login out of that snapshot.
+    @Published private(set) var temporarySilicon: Snapshot?
+    var displayedSilicon: Snapshot { temporarySilicon ?? snapshot }
     private var generation = 0
     private var timer: Timer?
     #if !UNIFIED_DESK
@@ -103,6 +107,7 @@ struct Vault {
     #if UNIFIED_DESK
     private let studioWatcher = StudioImportWatcher()
     private var hostedActive = false
+    private var previousSiliconAccess: ConnectionAccess?
     static let siliconLoginKey = "hostedSiliconRequiresLogin"
     @Published private(set) var siliconNeedsLogin = false
     @Published private(set) var access: [APIProvider: ConnectionAccess] = [:]
@@ -189,10 +194,35 @@ struct Vault {
         }
         resetGoogleTimer()
         #endif
+        SiliconWebLogin.shared.onTemporary = { [weak self] active in
+            guard let self else { return }
+            #if UNIFIED_DESK
+            guard self.hostedActive else { return }
+            if active {
+                if self.temporarySilicon == nil {
+                    let prior = self.access[.silicon] ?? .missing
+                    self.previousSiliconAccess = prior == .checking ? .locked : prior
+                }
+                self.siliconNeedsLogin = false
+                self.access[.silicon] = .ready
+            } else {
+                self.siliconNeedsLogin = self.defaults.bool(forKey: Self.siliconLoginKey)
+                self.access[.silicon] = self.siliconNeedsLogin ? .paused : (self.previousSiliconAccess ?? .missing)
+                self.previousSiliconAccess = nil
+            }
+            #endif
+            self.temporarySilicon = active ? Snapshot() : nil
+            self.onChange?()
+        }
         SiliconWebLogin.shared.onReading = { [weak self] reading in
             guard let self else { return }
-            self.snapshot.recordSilicon(reading)
-            self.persist(); self.onChange?()
+            if self.temporarySilicon != nil {
+                self.temporarySilicon?.recordSilicon(reading)
+            } else {
+                self.snapshot.recordSilicon(reading)
+                self.persist()
+            }
+            self.onChange?()
         }
         SiliconWebLogin.shared.onForget = { [weak self] in
             self?.snapshot.siliconBalance = nil; self?.snapshot.siliconMonthly = nil
@@ -207,7 +237,11 @@ struct Vault {
         silicon.onLoginRequired = { [weak self] in
             guard let self, self.hostedActive else { return }
             self.siliconNeedsLogin = true
-            self.defaults.set(true, forKey: Self.siliconLoginKey)
+            if self.temporarySilicon == nil {
+                self.defaults.set(true, forKey: Self.siliconLoginKey)
+            } else {
+                self.access[.silicon] = .paused
+            }
             self.onChange?()
             if !self.checkingAccess && CommandLine.arguments.contains("--report-ready") {
                 print("silicon-web loginRequired")
@@ -236,7 +270,7 @@ struct Vault {
     }
     func shouldRestore(_ provider: APIProvider) -> Bool {
         guard !preview, defaults.bool(forKey: provider.resumeKey) else { return false }
-        if provider == .silicon && siliconNeedsLogin { return false }
+        if provider == .silicon && (siliconNeedsLogin || temporarySilicon != nil) { return false }
         return provider != .google || defaults.bool(forKey: "googleMonitoringEnabled")
     }
 
@@ -275,11 +309,14 @@ struct Vault {
     private func readConnections(requested: APIProvider? = nil) {
         guard hostedActive, !preview, !checkingAccess else { return }
         checkingAccess = true
-        let selected = requested.map { [$0] } ?? APIProvider.allCases
+        let selected = (requested.map { [$0] } ?? APIProvider.allCases).filter {
+            $0 != .silicon || temporarySilicon == nil
+        }
         for provider in selected { access[provider] = .checking }
         accessTask = Task { [weak self] in
             for provider in selected {
                 guard !Task.isCancelled else { return }
+                if provider == .silicon, self?.access[.silicon] != .checking { continue }
                 if provider == .silicon, self?.siliconNeedsLogin == true {
                     self?.setAccess(.paused, for: provider)
                     continue
@@ -386,6 +423,8 @@ struct Vault {
         activeClient = nil
         keys.removeAll()
         SiliconWebLogin.shared.stopHosted()
+        temporarySilicon = nil
+        previousSiliconAccess = nil
     }
 
     private func stableEncoding(_ value: Snapshot) throws -> Data {
@@ -570,7 +609,7 @@ struct Vault {
     var costText: String { snapshot.costs.map { $0.value.sorted(by: { $0.key < $1.key }).map { money($0.value, $0.key) }.joined(separator: " / ") } ?? "—" }
     var balanceText: String { snapshot.balances.map { $0.value.map { money($0.total, $0.currency) }.joined(separator: " / ") } ?? "—" }
     var siliconCurrentBill: Record<SiliconAmount>? {
-        guard snapshot.siliconMonthly?.period == SiliconPageReading.currentMonth() else { return nil }
-        return snapshot.siliconMonthly
+        guard displayedSilicon.siliconMonthly?.period == SiliconPageReading.currentMonth() else { return nil }
+        return displayedSilicon.siliconMonthly
     }
 }

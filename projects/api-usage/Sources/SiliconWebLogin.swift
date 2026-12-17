@@ -34,13 +34,13 @@ import WebKit
         guard !needsLogin else { return }
         needsLogin = true
         hasSavedSession = false
-        status = "请在官网重新登录，再点击“保存登录”。"
-        billingStatus = "网页登录已过期，已暂停自动读取。重新登录并保存后恢复同步。"
+        status = "请在官网重新登录，再选择“保存登录”或“仅本次使用”。"
+        billingStatus = "网页登录已过期，已暂停自动读取。重新登录并确认后恢复同步。"
         onLoginRequired?()
     }
 
     func restoreHosted(_ value: String) async -> Bool {
-        guard !needsLogin else { return false }
+        guard !needsLogin, !isTemporary else { return false }
         invalidateSync()
         return await restoreSession(savedValue: value)
     }
@@ -49,6 +49,8 @@ import WebKit
     func stopHosted() {
         onReading = nil
         onForget = nil
+        onTemporary = nil
+        suspended = nil
         accessChanged = nil
         onLoginRequired = nil
         invalidateSync()
@@ -87,6 +89,16 @@ import WebKit
     private var window: NSWindow?
     var onReading: ((SiliconPageReading) -> Void)?
     var onForget: (() -> Void)?
+    var onTemporary: ((Bool) -> Void)?
+    private struct SuspendedLogin {
+        let store: WKWebsiteDataStore
+        let available: Bool
+        let expired: Bool
+        let status: String
+        let billing: String
+    }
+    private var suspended: SuspendedLogin?
+    var isTemporary: Bool { suspended != nil }
     private var revision = 0
     private var restoreTask: Task<Bool, Never>?
     private var billingTask: Task<Void, Never>?
@@ -105,12 +117,29 @@ import WebKit
     @Published private(set) var needsLogin = false
     var canSyncBill: Bool { hasSavedSession && !syncingBill && !needsLogin }
     private(set) lazy var dataStore = WKWebsiteDataStore.nonPersistent()
-    lazy var web: WKWebView = {
-        let c = WKWebViewConfiguration(); c.websiteDataStore = dataStore
+    // The user can switch accounts on the website before choosing how to
+    // save. A background sync must never see that unconfirmed login.
+    private(set) lazy var web = makeBrowser()
+    private func makeBrowser() -> WKWebView {
+        let c = WKWebViewConfiguration()
+        c.websiteDataStore = .nonPersistent()
         let v = WKWebView(frame: .zero, configuration: c)
         v.navigationDelegate = self; v.uiDelegate = self
         return v
-    }()
+    }
+    private func resetBrowser() {
+        guard let window else { return }
+        web.stopLoading()
+        web.navigationDelegate = nil
+        web.uiDelegate = nil
+        web = makeBrowser()
+        window.contentView = NSHostingView(rootView: SiliconLoginPage(model: self))
+        let token = revision
+        Task { [weak self] in
+            guard let self, token == self.revision else { return }
+            await self.restoreAndOpen()
+        }
+    }
     static func allowed(_ url: URL?) -> Bool {
         guard let url else { return false }
         return url.scheme == "https" && hosts.contains(url.host ?? "") && (url.port == nil || url.port == 443)
@@ -144,7 +173,15 @@ import WebKit
         let token = revision
         let restored = await restoreSession()
         guard token == revision else { return }
-        if restored { status = "已恢复本机登录。若官网要求验证，请重新登录。" }
+        if restored {
+            let cookies = await dataStore.httpCookieStore.allCookies()
+            guard token == revision else { return }
+            for cookie in cookies where Self.isSessionCookie(cookie) {
+                await web.configuration.websiteDataStore.httpCookieStore.setCookie(cookie)
+                guard token == revision else { return }
+            }
+            status = isTemporary ? "正在使用本次登录。" : "已恢复本机登录。若官网要求验证，请重新登录。"
+        }
         web.load(URLRequest(url: Self.console))
     }
     private func restoreSession(savedValue: String? = nil) async -> Bool {
@@ -211,20 +248,75 @@ import WebKit
         }
         return result
     }
+    private static func sessionRows(_ cookies: [HTTPCookie]) -> [[String:Any]] {
+        cookies.filter(Self.isSessionCookie).compactMap { cookie in
+            cookie.properties.map { Dictionary(uniqueKeysWithValues: $0.map { ($0.key.rawValue, $0.value) }) }
+        }
+    }
+
+    private func activateTemporary(using store: WKWebsiteDataStore) {
+        if suspended == nil {
+            suspended = SuspendedLogin(store: dataStore, available: hasSavedSession, expired: needsLogin,
+                                       status: status, billing: syncingBill ? "已恢复原登录，可重新同步。" : billingStatus)
+        }
+        invalidateSync()
+        dataStore = store
+        hasSavedSession = true
+        onTemporary?(true)
+        status = "仅本次使用。结束登录、关闭卡片或退出应用后恢复原连接。"
+    }
+
+    private func activateSaved(using store: WKWebsiteDataStore, changed: Bool) {
+        invalidateSync()
+        dataStore = store
+        if isTemporary {
+            suspended = nil
+            onTemporary?(false)
+        }
+        if changed { onForget?() }
+        hasSavedSession = true
+        #if UNIFIED_DESK
+        accessChanged?(.ready)
+        #endif
+        status = "已保存登录，正在同步余额和本月账单。"
+    }
+
     func saveLogin() {
-        guard let url = web.url, url.host == "cloud.siliconflow.cn", Self.allowed(url),
+        guard let url = web.url, SiliconPageReading.isConsole(url),
               url.path != "/login", !url.path.hasPrefix("/login/") else {
             status = "请先完成登录，进入官方控制台后再保存。"; return
         }
-        guard remember else { status = "本次登录只在当前运行期间保留。"; return }
         let token = revision
+        let persist = remember
         Task {
-            let cookies = await dataStore.httpCookieStore.allCookies()
-            guard token == revision else { return }
-            let rows = cookies.filter(Self.isSessionCookie).compactMap { cookie -> [String:Any]? in
-                cookie.properties.map { Dictionary(uniqueKeysWithValues: $0.map { ($0.key.rawValue, $0.value) }) }
+            let page = web
+            let valid = { self.revision == token && self.remember == persist && page.url == url }
+            // Check the signed-in console navigation. No page contents are returned.
+            let verified = try? await page.evaluateJavaScript(#"""
+            (() => location.origin === 'https://cloud.siliconflow.cn' &&
+                [...document.querySelectorAll('a[href]')].some(e => e.origin === location.origin &&
+                    !e.username && !e.password && e.pathname.replace(/\/$/, '') === '/me/bills' &&
+                    ((e.getClientRects().length && getComputedStyle(e).visibility === 'visible') ||
+                     !!e.closest('nav,aside,[role="navigation"],[role="menu"]'))))()
+            """#)
+            guard valid() else { return }
+            guard verified as? Bool == true else { status = "请先登录并等待控制台加载完成。"; return }
+            let cookies = await page.configuration.websiteDataStore.httpCookieStore.allCookies()
+            guard valid() else { return }
+            let session = cookies.filter(Self.isSessionCookie)
+            guard !session.isEmpty else { status = "尚未发现安全登录会话，请完成登录后重试。"; return }
+            let reader = WKWebsiteDataStore.nonPersistent()
+            for cookie in session {
+                await reader.httpCookieStore.setCookie(cookie)
+                guard valid() else { return }
             }
-            guard !rows.isEmpty else { status = "尚未发现可保存的安全登录会话，请完成登录后重试。"; return }
+            guard persist else {
+                activateTemporary(using: reader)
+                syncCurrentBill(force: true)
+                return
+            }
+            let rows = Self.sessionRows(session)
+            guard rows.count == session.count else { status = "登录会话不完整，请重新登录。"; return }
             do {
                 let data = try PropertyListSerialization.data(fromPropertyList: rows, format: .binary, options: 0)
                 let encoded = data.base64EncodedString()
@@ -234,13 +326,7 @@ import WebKit
                    Self.sessionIdentity(oldRows) == Self.sessionIdentity(rows) { changed = false }
                 else { changed = true }
                 try Vault.save(encoded, account: Self.account)
-                invalidateSync()
-                if changed { onForget?() }
-                hasSavedSession = true
-                #if UNIFIED_DESK
-                accessChanged?(.ready)
-                #endif
-                status = "已保存登录，正在同步余额和本月账单。"
+                activateSaved(using: reader, changed: changed)
                 syncCurrentBill(force: true)
             } catch { status = "登录保存失败，请检查钥匙串授权。" }
         }
@@ -435,6 +521,14 @@ import WebKit
     }
     // Reads only the two financial regions observed on the official console.
     // It neither requests internal endpoints nor collects page storage or API keys.
+    private func browserMatchesReader() async -> Bool {
+        guard hasSavedSession, !needsLogin, remember || isTemporary else { return false }
+        let browser = await web.configuration.websiteDataStore.httpCookieStore.allCookies()
+        let active = await dataStore.httpCookieStore.allCookies()
+        let id = Self.sessionIdentity(Self.sessionRows(browser))
+        return !id.isEmpty && id == Self.sessionIdentity(Self.sessionRows(active))
+    }
+
     func capture() {
         let token = revision
         guard let url = web.url, SiliconPageReading.isConsole(url) else {
@@ -451,6 +545,12 @@ import WebKit
                     guard token == revision, web.url == url, !web.isLoading, let raw else { return }
                     let reading = try SiliconPageReading.parse(raw, url: url)
                     if check.confirms(reading) {
+                        let matches = await browserMatchesReader()
+                        guard token == revision, web.url == url, !web.isLoading else { return }
+                        guard matches else {
+                            status = "请先确认当前账号，选择“保存登录”或“仅本次使用”。"
+                            return
+                        }
                         onReading?(reading)
                         status = "已缓存官网显示的" + (reading.kind == "balance" ? "余额" : (reading.period ?? "") + "账单金额") + " · " + Date().formatted(date: .omitted, time: .shortened)
                         return
@@ -464,28 +564,30 @@ import WebKit
         }
     }
     func forget() {
+        if let previous = suspended {
+            invalidateSync()
+            suspended = nil
+            dataStore = previous.store
+            hasSavedSession = previous.available
+            needsLogin = previous.expired
+            status = previous.status
+            billingStatus = previous.billing
+            onTemporary?(false)
+            resetBrowser()
+            return
+        }
         do { try Vault.delete(Self.account) }
         catch { status = "钥匙串清除失败，请重试。"; return }
         invalidateSync()
-        web.stopLoading()
-        hasSavedSession = false; onForget?()
+        hasSavedSession = false
+        onForget?()
         #if UNIFIED_DESK
         accessChanged?(.missing)
         #endif
-        let oldStore = dataStore
-        web.navigationDelegate = nil; web.uiDelegate = nil
         dataStore = .nonPersistent()
-        let c = WKWebViewConfiguration(); c.websiteDataStore = dataStore
-        web = WKWebView(frame: .zero, configuration: c); web.navigationDelegate = self; web.uiDelegate = self
-        window?.contentView = NSHostingView(rootView: SiliconLoginPage(model: self))
-        let token = revision
         billingStatus = "保存登录后自动同步余额和本月账单。"
-        Task {
-            await oldStore.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
-            guard token == revision else { return }
-            web.load(URLRequest(url: Self.console))
-            status = "本机登录会话已清除。"
-        }
+        status = "本机登录会话已清除。"
+        resetBrowser()
     }
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         let target = navigationAction.targetFrame
@@ -528,10 +630,13 @@ private struct SiliconLoginPage: View {
                 Text("硅基流动官网").font(.headline)
                 Spacer()
                 Toggle("记住登录（本机钥匙串）", isOn: $model.remember).toggleStyle(.checkbox)
-                Button("保存登录") { model.saveLogin() }
+                Button(model.remember ? "保存登录" : "仅本次使用") { model.saveLogin() }
                 Button("同步余额和本月账单") { model.syncCurrentBill(force: true) }.disabled(!model.canSyncBill)
                 Button("缓存当前账单") { model.capture() }
-                Button("退出并清除登录") { model.forget() }
+                Button(model.isTemporary ? "结束本次登录" : "退出并清除登录") { model.forget() }
+            }
+            if model.isTemporary {
+                Text("本次登录的余额和账单仅保留在内存中，原钥匙串和原缓存均保留。").font(.callout).foregroundStyle(.orange)
             }
             Text(model.status).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
             Text(model.billingStatus).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)

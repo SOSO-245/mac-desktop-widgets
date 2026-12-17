@@ -74,16 +74,20 @@ struct ConnectionAccessPanel: View {
                         Text(access.rawValue).foregroundStyle(access.retry ? Color.orange : Color.secondary)
                         if needsLogin {
                             Button("重新网页登录") { SiliconWebLogin.shared.show() }
-                                .help("完成官网登录后点击“保存登录”，恢复账单同步")
+                                .help("完成官网登录后选择“保存登录”或“仅本次使用”")
                         } else if access.retry {
                             Button("重新授权") { store.reauthorize(provider) }
                                 .accessibilityLabel("重新授权" + provider.name)
                                 .disabled(store.checkingAccess || (provider != .google && store.refreshing) || store.googleAuthorizing)
                         }
-                        RestoreToggle(provider: provider, access: access, defaults: store.defaults)
+                        if provider == .silicon && store.temporarySilicon != nil {
+                            Text("仅本次").foregroundStyle(.secondary)
+                        } else {
+                            RestoreToggle(provider: provider, access: access, defaults: store.defaults)
+                        }
                     }
                 }
-                Text("“启动时恢复”允许卡片在启动时请求读取该服务已保存的钥匙串项目。读取失败或拒绝后会关闭该项并保留缓存。硅基流动网页登录失效时保留开关，暂停读取直到重新登录并保存。")
+                Text("“启动时恢复”允许卡片在启动时请求读取该服务已保存的钥匙串项目。读取失败或拒绝后会关闭该项并保留缓存。硅基流动网页登录失效时保留开关，可选“仅本次使用”临时恢复同步。")
                     .font(.caption).foregroundStyle(.secondary)
             }.padding(10)
         }
