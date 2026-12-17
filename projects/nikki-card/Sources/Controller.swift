@@ -1,8 +1,16 @@
 import Foundation
 import Security
+#if UNIFIED_DESK
+import LocalAuthentication
+import CryptoKit
+#endif
 
 struct ConnectionSettings: Codable, Equatable {
+    #if UNIFIED_DESK
+    var endpoint = ""
+    #else
     var endpoint = "http://127.0.0.1:9090"
+    #endif
     var group = "节点选择"
     var provider = ""
     static func load(_ defaults: UserDefaults = .standard) -> Self {
@@ -27,8 +35,20 @@ struct ConnectionProfiles: Codable {
     var entries: [String: ConnectionSettings] = [:]
     var dashboards: [String: String] = [:]
     static func load(_ defaults: UserDefaults = .standard) -> Self {
+        #if UNIFIED_DESK
+        // Never guess the FlClash controller when a prior profile is missing or corrupt.
+        if defaults.object(forKey: "connectionProfiles") != nil {
+            guard let bytes = defaults.data(forKey: "connectionProfiles"),
+                  let profiles = try? JSONDecoder().decode(Self.self, from: bytes) else { return Self() }
+            return profiles
+        }
+        guard let bytes = defaults.data(forKey: "connection"),
+              let legacy = try? JSONDecoder().decode(ConnectionSettings.self, from: bytes) else { return Self() }
+        return Self(entries: [MonitorSource.nikki.rawValue: legacy])
+        #else
         if let data = defaults.data(forKey: "connectionProfiles"), let value = try? JSONDecoder().decode(Self.self, from: data) { return value }
         return Self(entries: [MonitorSource.nikki.rawValue: ConnectionSettings.load(defaults)])
+        #endif
     }
     func connection(_ source: MonitorSource) -> ConnectionSettings {
         if let value = entries[source.rawValue] { return value }
@@ -49,25 +69,121 @@ struct ConnectionProfiles: Codable {
     }
 }
 
+#if UNIFIED_DESK
+/// A choice to attempt one system-authorized read. No keychain data or ACLs are copied.
+enum NikkiStartupAccess {
+    private static func key(_ source: MonitorSource) -> String {
+        "hosted.nikki.readOnLaunch.v1." + source.rawValue
+    }
+
+    private static func binding(_ source: MonitorSource, _ endpoint: String) -> Data {
+        Data(SHA256.hash(data: Data((source.rawValue + "\n" + endpoint).utf8)))
+    }
+
+    private static func matchesSaved(_ source: MonitorSource, _ endpoint: String, _ defaults: UserDefaults) -> Bool {
+        guard (try? ConnectionSettings.normalized(endpoint)) != nil else { return false }
+        let saved = ConnectionProfiles.load(defaults)
+        return saved.selected == source && saved.connection(source).endpoint == endpoint
+    }
+
+    static func enabled(source: MonitorSource, endpoint: String, defaults: UserDefaults) -> Bool {
+        defaults.data(forKey: key(source)) == binding(source, endpoint) && matchesSaved(source, endpoint, defaults)
+    }
+
+    @discardableResult
+    static func set(_ enabled: Bool, source: MonitorSource, endpoint: String, defaults: UserDefaults) -> Bool {
+        let preference = key(source), id = binding(source, endpoint)
+        if enabled {
+            guard matchesSaved(source, endpoint, defaults) else { return false }
+            defaults.set(id, forKey: preference)
+        } else if defaults.data(forKey: preference) == id {
+            defaults.removeObject(forKey: preference)
+        }
+        return (defaults.data(forKey: preference) == id) == enabled
+    }
+}
+#endif
+
 enum Vault {
     static let service = "local.homeatlas.NikkiMonitor.controller"
     static func query(_ endpoint: String) -> [String: Any] {
         [kSecClass as String:kSecClassGenericPassword, kSecAttrService as String:service, kSecAttrAccount as String:endpoint]
     }
+    #if UNIFIED_DESK
+    enum ReadFailure: Error { case denied }
+    static let hostedService = "local.homeatlas.DesktopSuite.Nikki.controller"
+    private static func lookup(_ request: [String: Any]) -> (OSStatus, Data?) {
+        var value: CFTypeRef?
+        let status = SecItemCopyMatching(request as CFDictionary, &value)
+        return (status, value as? Data)
+    }
+    static func readForHost(_ endpoint: String, context: LAContext,
+                            lookup: ([String: Any]) -> (OSStatus, Data?) = lookup) throws -> String {
+        // Login-keychain items may prompt despite LAContext.interactionNotAllowed.
+        // Without explicit opt-in, startup must never query legacy items, even for metadata.
+        let interactive = !context.interactionNotAllowed
+        // A denied or locked entry must not be treated as missing. Never copy
+        // the old secret into the host keychain service or silently replace it.
+        for target in interactive ? [hostedService, service] : [hostedService] {
+            var q = query(endpoint)
+            q[kSecAttrService as String] = target
+            q[kSecReturnData as String] = true
+            q[kSecMatchLimit as String] = kSecMatchLimitOne
+            q[kSecUseAuthenticationContext as String] = context
+            q[kSecUseDataProtectionKeychain as String] = true
+            var (result, value) = lookup(q)
+            if interactive && (result == errSecItemNotFound || result == errSecMissingEntitlement) {
+                q[kSecUseDataProtectionKeychain as String] = nil
+                (result, value) = lookup(q)
+            }
+            if result == errSecItemNotFound { continue }
+            if interactive && (result == errSecUserCanceled || result == errSecAuthFailed) {
+                throw ReadFailure.denied
+            }
+            guard result == errSecSuccess, let bytes = value,
+                  let text = String(data: bytes, encoding: .utf8), validSecret(text) else {
+                throw APIError.message("未能读取 Nikki 密钥，请在设置中授权后重试")
+            }
+            return text
+        }
+        throw APIError.message("未找到可用密钥，请在设置中填写或重试授权")
+    }
+    static func validSecret(_ value: String) -> Bool {
+        !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            value.utf8.count <= 4096 && !value.contains("\n") && !value.contains("\r")
+    }
+    #else
     static func read(_ endpoint: String) -> String {
         var q = query(endpoint); q[kSecReturnData as String] = true
         var data: CFTypeRef?
         guard SecItemCopyMatching(q as CFDictionary, &data) == errSecSuccess, let value = data as? Data else { return "" }
         return String(data: value, encoding: .utf8) ?? ""
     }
+    #endif
     static func save(_ secret: String, endpoint: String) throws {
         guard !secret.contains("\n"), !secret.contains("\r"), secret.utf8.count <= 4096 else { throw APIError.message("密钥格式不正确") }
-        let q = query(endpoint), value = [kSecValueData as String: Data(secret.utf8)]
-        var status = SecItemUpdate(q as CFDictionary, value as CFDictionary)
-        if status == errSecItemNotFound {
-            var item = q; item.merge(value) { _,new in new }; item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            status = SecItemAdd(item as CFDictionary, nil)
+        var q = query(endpoint)
+        #if UNIFIED_DESK
+        guard validSecret(secret) else { throw APIError.message("请输入有效密钥，不能用空值替换") }
+        q[kSecAttrService as String] = hostedService
+        #endif
+        let value = [kSecValueData as String: Data(secret.utf8)]
+        func store(_ key: [String: Any]) -> OSStatus {
+            let status = SecItemUpdate(key as CFDictionary, value as CFDictionary)
+            guard status == errSecItemNotFound else { return status }
+            var item = key
+            item.merge(value) { _, new in new }
+            item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            return SecItemAdd(item as CFDictionary, nil)
         }
+        #if UNIFIED_DESK
+        var protected = q
+        protected[kSecUseDataProtectionKeychain as String] = true
+        var status = store(protected)
+        if status == errSecMissingEntitlement { status = store(q) }
+        #else
+        let status = store(q)
+        #endif
         guard status == errSecSuccess else { throw APIError.message("钥匙串保存失败（\(status)）") }
     }
 }
@@ -98,6 +214,9 @@ final class NikkiAPI {
     }
     func close() { session.invalidateAndCancel() }
     func request(_ path: [String], query: [URLQueryItem] = [], method: String = "GET", body: Data? = nil, websocket: Bool = false) throws -> URLRequest {
+        #if UNIFIED_DESK
+        guard Vault.validSecret(secret) else { throw APIError.message("未获得 Nikki 密钥，已暂停连接") }
+        #endif
         let base = try ConnectionSettings.normalized(settings.endpoint)
         var c = URLComponents(string: base)!
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))

@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 @main struct AtmosphereTests {
  @MainActor static func main() throws {
-  let now=Date(),output=URL(fileURLWithPath:CommandLine.arguments[1]);try FileManager.default.createDirectory(at:output,withIntermediateDirectories:true)
+  let now=Date()
   func reading(_ text:String,_ symbol:String="cloud.fill",_ temp:Double=12,_ wind:Double?=nil)->CalendarWeatherReading {
    CalendarWeatherReading(temperature:temp,humidity:65,pm25:20,symbol:symbol,condition:text,checkedAt:now.timeIntervalSince1970,windSpeedMs:wind)
   }
@@ -13,6 +13,11 @@ import SwiftUI
   precondition(WeatherScene.resolve(nil,now:now) == .none)
   let legacy=Data("{\"temperature\":12,\"humidity\":65,\"pm25\":20,\"symbol\":\"cloud.fill\",\"condition\":\"阴\",\"checkedAt\":\(now.timeIntervalSince1970)}".utf8)
   let decoded=try JSONDecoder().decode(CalendarWeatherReading.self,from:legacy);precondition(decoded.windSpeedMs==nil)
+  if CommandLine.arguments.contains("--headless") {
+   print("PASS 14 weather classification/legacy-data checks; window rendering skipped")
+   return
+  }
+  let output=URL(fileURLWithPath:CommandLine.arguments[1]);try FileManager.default.createDirectory(at:output,withIntermediateDirectories:true)
   _=NSApplication.shared
   for scene in WeatherScene.allCases where scene != .none {
    let frame=NSRect(x:0,y:0,width:344,height:164)

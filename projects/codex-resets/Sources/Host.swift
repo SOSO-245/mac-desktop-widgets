@@ -1,6 +1,8 @@
 import AppKit
 import SwiftUI
+#if !UNIFIED_DESK
 import WidgetKit
+#endif
 import OSLog
 
 @MainActor
@@ -10,6 +12,20 @@ final class ResetViewModel: ObservableObject {
     @Published var antigravitySnapshot: ResetSnapshot = .empty(for: .antigravity)
     @Published var refreshing = false
     @Published var acknowledgedKeys: [String]
+
+    #if UNIFIED_DESK
+    var preview = false
+    private var stopped = false
+    private let codexStore = ResetStore()
+    private let otherStore = AntigravityResetStore()
+    func stop() {
+        stopped = true
+        Task { [codexStore, otherStore] in
+            await codexStore.shutdown()
+            await otherStore.shutdown()
+        }
+    }
+    #endif
 
     var onPlatformChanged: (() -> Void)?
 
@@ -40,15 +56,23 @@ final class ResetViewModel: ObservableObject {
     func refresh(force: Bool = false) async {
         guard !refreshing else { return }
         refreshing = true
+        #if UNIFIED_DESK
+        if preview || stopped { refreshing = false; return }
+        async let codexTask = codexStore.load(force: force)
+        async let agTask = otherStore.load(force: force)
+        #else
         async let codexTask = ResetClient.load(platform: .codex, force: force)
         async let agTask = ResetClient.load(platform: .antigravity, force: force)
+        #endif
         let (codex, ag) = await (codexTask, agTask)
         codexSnapshot = codex
         antigravitySnapshot = ag
         refreshing = false
+        #if !UNIFIED_DESK
         if force {
             WidgetCenter.shared.reloadTimelines(ofKind: resetsWidgetKind)
         }
+        #endif
     }
 
     func activeBanner(at now: Date, viewing: ResetPlatform? = nil) -> ResetAlertBanner? {
@@ -76,7 +100,7 @@ final class ResetViewModel: ObservableObject {
     }
 }
 
-private struct LiveResetCardContainer: View {
+struct LiveResetCardContainer: View {
     @ObservedObject var store: ResetViewModel
     @ObservedObject var codexReactions: LiveReactions
     @ObservedObject var antigravityReactions: LiveReactions
@@ -228,7 +252,9 @@ struct ResetManagerView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(minWidth: 820, minHeight: 680)
+        #if !UNIFIED_DESK
         .task { await store.refresh() }
+        #endif
     }
 
     private func preview(_ size: CardSize, label: String) -> some View {
@@ -342,6 +368,7 @@ struct ResetPreviewCard: View {
     }
 }
 
+#if !UNIFIED_DESK
 @MainActor
 final class ResetAppDelegate: NSObject, NSApplicationDelegate {
     private var managerWindow: NSWindow?
@@ -838,3 +865,4 @@ enum CodexResetsApp {
         window.close()
     }
 }
+#endif

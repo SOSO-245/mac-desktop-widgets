@@ -154,12 +154,16 @@ struct DesktopReactionCanvas: View {
                 let to = ReactionCrossing.burstPoint(entry: entry.point, target: target, angle: angle, distance: heart.burstDistance, progress: min(1, age / 0.95), padding: heart.size * 0.65 + 3)
                 if let point = ReactionCrossing.waterImpact(from: from, to: to, water: water, radius: heart.size * 0.39) {
                     hitBranches.insert(id)
+                    #if UNIFIED_DESK
+                    DeskSignals.shared.impacts.send(CGPoint(x: point.x + area.minX, y: area.maxY - point.y))
+                    #else
                     DistributedNotificationCenter.default().postNotificationName(
                         Notification.Name("local.homeatlas.duck.impact.v1"),
                         object: nil,
                         userInfo: ["x": point.x + area.minX, "y": area.maxY - point.y, "time": now.timeIntervalSince1970],
                         deliverImmediately: true
                     )
+                    #endif
                 }
             }
         }
@@ -200,6 +204,13 @@ struct DesktopReactionCanvas: View {
 
     private func waterTargetFrame(source: NSRect, screen: NSScreen) -> NSRect? {
         targetWater = nil
+        #if UNIFIED_DESK
+        let water = DeskSignals.shared.water
+        let frames = DeskSignals.shared.frames.filter { key, frame in
+            guard let surface = water[key] else { return false }
+            return screen.frame.contains(frame) && frame.contains(surface)
+        }
+        #else
         let cache = CardWaterCache.shared
         if cache.requestIfNeeded() { ToolboxPresenceCache.shared.request() }
         var frames: [String: CGRect] = [:]
@@ -212,13 +223,28 @@ struct DesktopReactionCanvas: View {
             frames[id] = presence.frame.rect
             water[id] = surface
         }
+        #endif
         guard let id = ReactionCrossing.nearestTarget(frames, source: source) else { return nil }
         targetWater = water[id]
         return frames[id]
     }
 
+    #if UNIFIED_DESK
+    weak var sourcePanel: NSPanel?
+    func shutdown() {
+        subscriptions.removeAll()
+        setActive(false)
+        visibility.observe(nil)
+        panel?.contentView = nil
+        host = nil
+        panel?.close()
+        panel = nil
+    }
+    #endif
     private func update() {
+        #if !UNIFIED_DESK
         let sourcePanel = ToolboxBridge.shared.panel
+        #endif
         visibility.observe(sourcePanel)
         guard active, !latest.isEmpty, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
               let sourceWindow = sourcePanel, visibility.visible,
@@ -244,8 +270,10 @@ struct DesktopReactionCanvas: View {
             let h = NSHostingView(rootView: view); p.contentView = h; panel = p; host = h
         }
         panel?.level = sourceWindow.level
-        panel?.setFrame(area, display: false)
-        host?.rootView = view
+        if panel?.frame != area { panel?.setFrame(area, display: false) }
+        if let old = host?.rootView, old.source != view.source || old.target != view.target || old.origin != view.origin {
+            host?.rootView = view
+        }
         if panel?.isVisible != true { panel?.orderFrontRegardless() }
         if timer == nil {
             timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in

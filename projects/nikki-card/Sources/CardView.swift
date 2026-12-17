@@ -71,10 +71,18 @@ struct NikkiCard: View {
         .preferredColorScheme(.dark)
     }
 
+    private static let icon: NSImage = {
+        #if UNIFIED_DESK
+        if let url = Bundle.main.url(forResource: "NikkiIcon", withExtension: "icns"),
+           let image = NSImage(contentsOf: url) { return image }
+        #endif
+        return NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)
+    }()
+
     private var header: some View {
         HStack(spacing: 7) {
             Button(action: onOpen) {
-                Image(nsImage: NSWorkspace.shared.icon(forFile: snapshot.client.appPath))
+                Image(nsImage: Self.icon)
                     .resizable()
                     .interpolation(.high)
                     .frame(width: 24, height: 24)

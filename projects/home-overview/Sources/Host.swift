@@ -1,9 +1,13 @@
 import AppKit
 import SwiftUI
+#if !UNIFIED_DESK
 import WidgetKit
+#endif
 import Security
+#if !UNIFIED_DESK
 import Network
 import ServiceManagement
+#endif
 import Combine
 @preconcurrency import Dispatch
 
@@ -20,6 +24,7 @@ enum HomeDiagnostics {
     }
 }
 
+#if !UNIFIED_DESK
 enum TokenStore {
     static let service = "local.homeatlas.HomeEnergy.ha-token"
     static var query: [String:Any] { [kSecClass as String:kSecClassGenericPassword,kSecAttrService as String:service,kSecAttrAccount as String:"ha"] }
@@ -39,8 +44,173 @@ enum TokenStore {
     }
 }
 
+#endif
+
 @MainActor final class EnergyStore: ObservableObject {
+    #if UNIFIED_DESK
+    @Published var settings: Settings
+    private(set) var activeSettings: Settings
+    private var running = false
+    private var powerPeriod: TimeInterval?
+    private var samplingStarted = false
+
+    private var savedConnection: HomeConnection?
+    @Published private(set) var legacyCandidate: HomeConnection?
+    // Recreating a card, pressing Refresh or waking the Mac must not prompt again.
+    private static var startup = HomeConnection.Startup()
+    @Published private(set) var automaticAuthorization = false
+    @Published private(set) var checkingAccess = false
+    @Published private(set) var accessMessage = ""
+    var savedAddress: String? { savedConnection?.settings.address }
+
+    init(preview: Bool) {
+        let saved: HomeConnection?
+        do { saved = preview ? nil : try HomeConnection.load() }
+        catch { saved = nil }
+        let config = saved?.settings ?? Settings()
+        settings = config
+        activeSettings = config
+        savedConnection = saved
+        if preview { snapshot = .sample; return }
+        automaticAuthorization = HomeConnection.reconcileAuthorization(saved, defaults: UserDefaults.standard)
+        if saved == nil {
+            accessMessage = "未找到有效的 HA 配置。请检查地址、实体和访问令牌，保存后连接。"
+        }
+    }
+
+    func setAutomaticAuthorization(_ enabled: Bool) {
+        guard running, !checkingAccess, let saved = savedConnection,
+              saved.settings.address == settings.address else { return }
+        saved.setAutomaticAuthorization(enabled, defaults: UserDefaults.standard)
+        automaticAuthorization = enabled
+    }
+
+    func prepareLegacyImport() {
+        guard running, !checkingAccess, savedConnection == nil else { return }
+        do {
+            let legacy = try HomeConnection.legacySettings()
+            settings = legacy.settings
+            legacyCandidate = legacy
+            accessMessage = "已读取旧版设置。请确认地址和实体后再授权，旧版令牌不会复制。"
+        } catch {
+            legacyCandidate = nil
+            accessMessage = "未找到有效的旧版设置。可在下方手动填写并保存。"
+        }
+    }
+
+    func start() {
+        guard !running else { return }
+        running = true
+        if let savedConnection {
+            let interactive = Self.startup.allowInteraction(for: savedConnection, defaults: UserDefaults.standard)
+            if savedConnection.legacy && !interactive {
+                accessMessage = HomeConnection.Failure.requiresAccess.localizedDescription
+                return
+            }
+            Task { [weak self] in await self?.authorize(interactive: interactive) }
+        }
+    }
+
+    func authorize(interactive: Bool, importing: Bool = false) async {
+        guard running, !checkingAccess, !importing || (interactive && savedConnection == nil),
+              let connection = importing ? legacyCandidate : savedConnection else { return }
+        guard settings.address == connection.settings.address else {
+            accessMessage = HomeConnection.Failure.addressChanged.localizedDescription
+            return
+        }
+        checkingAccess = true
+        defer { checkingAccess = false }
+        let epoch = generation
+        do {
+            let confirmed = importing
+                ? try HomeConnection.plan(settings, current: connection, replacing: false) : connection
+            let value = try await Task.detached(priority: .userInitiated) {
+                func source() throws -> HomeConnection? {
+                    if importing { return try HomeConnection.legacySettings() }
+                    return try HomeConnection.load()
+                }
+                guard let saved = try source(), saved.settings.address == connection.settings.address,
+                      saved.account == connection.account else { throw HomeConnection.Failure.addressChanged }
+                let value = try saved.read(interactive: interactive)
+                // A system prompt can outlive an external change to the original settings.
+                guard let current = try source(), current.settings.address == saved.settings.address,
+                      current.account == saved.account else { throw HomeConnection.Failure.addressChanged }
+                return value
+            }.value
+            guard running, generation == epoch, settings.address == confirmed.settings.address else { return }
+            if importing {
+                try confirmed.commit()
+                activeSettings = confirmed.settings
+                savedConnection = confirmed
+                legacyCandidate = nil
+            }
+            token = value
+            accessMessage = ""
+            configureSampling(power: powerPeriod)
+            await refresh(force: true)
+        } catch {
+            if let error = error as? HAError {
+                accessMessage = error.localizedDescription
+                return
+            }
+            let failure = error as? HomeConnection.Failure ?? .unavailable
+            connection.handleAuthorizationFailure(failure, defaults: UserDefaults.standard)
+            guard running, generation == epoch else { return }
+            automaticAuthorization = connection.automaticAuthorization(defaults: UserDefaults.standard)
+            accessMessage = failure.localizedDescription
+        }
+    }
+
+    func configureSampling(power period: TimeInterval?) {
+        guard running else { return }
+        powerPeriod = period
+        guard token != nil, !activeSettings.address.isEmpty else { return }
+        if !samplingStarted {
+            samplingStarted = true
+            let service = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.running else { return }
+                    self.maintainTransientState()
+                    await self.refresh()
+                }
+            }
+            service.tolerance = 2
+            RunLoop.main.add(service, forMode: .common)
+            timer = service
+        }
+        guard powerTimer?.timeInterval != period else { return }
+        powerTimer?.invalidate()
+        powerTimer = nil
+        guard let period else { return }
+        let sample = Timer(timeInterval: period, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.running, self.powerPeriod != nil else { return }
+                await self.refreshPower()
+            }
+        }
+        sample.tolerance = period * 0.15
+        sample.fireDate = Date().addingTimeInterval(period)
+        powerTimer = sample
+        RunLoop.main.add(sample, forMode: .common)
+        if snapshot.receivedAt.map({ Date().timeIntervalSince($0) > period }) ?? true {
+            Task { [weak self] in await self?.refreshPower() }
+        }
+    }
+
+    func stop() {
+        running = false
+        generation += 1
+        timer?.invalidate()
+        powerTimer?.invalidate()
+        overviewTask?.cancel()
+        client.session.invalidateAndCancel()
+        overviewClient.stop()
+        token = nil
+        DeskSignals.shared.homeWeather = nil
+    }
+    #else
     @Published var settings = Settings.load()
+    #endif
     @Published var snapshot = Snapshot()
     @Published var busy = false
     @Published var message = "填写 HA 地址和长期访问令牌，然后保存并连接。"
@@ -57,11 +227,14 @@ enum TokenStore {
     private var powerIssue:String?
     var lastTotals = Date.distantPast
     var lastExtras = Date.distantPast
+    #if !UNIFIED_DESK
     var listener:NWListener?
     private var brokerFailed = false
     private var lastBrokerAttempt = Date.distantPast
+    #endif
     var generation = 0
     var token:String?
+    #if !UNIFIED_DESK
     static var cache:URL { Settings.file.deletingLastPathComponent().appendingPathComponent("snapshot.json") }
 
     init() {
@@ -78,6 +251,9 @@ enum TokenStore {
                 HomeDiagnostics.write("air-quality-candidates",value:candidates)
             }
         }
+        startTimers()
+    }
+    private func startTimers() {
         powerTimer=Timer(timeInterval:1,repeats:true) {[weak self] _ in Task {@MainActor in await self?.refreshPower()}}
         if let powerTimer {RunLoop.main.add(powerTimer,forMode:.common)}
         timer = Timer(timeInterval:15,repeats:true) { [weak self] _ in
@@ -88,6 +264,7 @@ enum TokenStore {
         }
         if let timer {RunLoop.main.add(timer,forMode:.common)}
     }
+    #endif
     private func maintainTransientState() {
         let now = Date()
         overviewDetails.states = overviewDetails.states.filter {
@@ -96,6 +273,7 @@ enum TokenStore {
         if !OverviewParser.isFresh(overviewDetails.historyFetchedAt, now:now, maximumAge:1200) {
             overviewDetails.history = []
         }
+        #if !UNIFIED_DESK
         // Retry only this app's failed loopback listener, never the system widget host.
         if brokerFailed && now.timeIntervalSince(lastBrokerAttempt) >= 60 {
             listener?.stateUpdateHandler = nil
@@ -103,9 +281,38 @@ enum TokenStore {
             listener = nil
             startBroker()
         }
+        #endif
     }
     func connect(_ enteredToken:String) async -> Bool {
+        #if UNIFIED_DESK
+        guard running, !checkingAccess, !busy else { return false }
+        checkingAccess = true
+        defer { checkingAccess = false }
+        let epoch = generation
+        #endif
         do {
+            #if UNIFIED_DESK
+            let input = enteredToken.trimmingCharacters(in: .whitespacesAndNewlines)
+            let next = try HomeConnection.plan(settings, current: savedConnection, replacing: !input.isEmpty)
+            let chosen: String
+            if input.isEmpty {
+                guard let token else { throw HomeConnection.Failure.missing }
+                chosen = token
+            } else {
+                try await Task.detached(priority: .userInitiated) { try next.write(input) }.value
+                chosen = input
+            }
+            guard running, generation == epoch, next.settings.address == settings.address else { return false }
+            try next.commit()
+            // No suspension between these assignments. A failed write leaves the previous pair intact.
+            activeSettings = next.settings
+            savedConnection = next
+            legacyCandidate = nil
+            automaticAuthorization = HomeConnection.reconcileAuthorization(next, defaults: UserDefaults.standard)
+            token = chosen
+            accessMessage = ""
+            DeskSignals.shared.homeWeather = nil
+            #else
             try settings.validate()
             let candidate = enteredToken.trimmingCharacters(in:.whitespacesAndNewlines)
             guard !candidate.isEmpty || token != nil else { throw HAError.message("请填写长期访问令牌。") }
@@ -113,6 +320,7 @@ enum TokenStore {
             if Settings.load().address != settings.address && candidate.isEmpty { throw HAError.message("更换 HA 地址时请重新填写对应令牌。") }
             if !candidate.isEmpty { try TokenStore.save(candidate); token = candidate }
             try settings.save()
+            #endif
             generation += 1
             overviewTask?.cancel(); overviewTask = nil
             overviewDetails = OverviewDetails()
@@ -120,14 +328,35 @@ enum TokenStore {
             snapshot = Snapshot(); snapshot.title = settings.title; snapshot.source = settings.meter.label; snapshot.timezone = settings.timezone
             lastTotals = .distantPast
             lastExtras = .distantPast
+            #if UNIFIED_DESK
+            configureSampling(power: powerPeriod)
+            #endif
             await refresh(force:true)
             return true
-        } catch { message = error.localizedDescription; return false }
+        } catch {
+            #if UNIFIED_DESK
+            if let reason = error as? HomeConnection.Failure { accessMessage = reason.localizedDescription }
+            else if let reason = error as? HAError { accessMessage = reason.localizedDescription }
+            else { accessMessage = HomeConnection.Failure.save.localizedDescription }
+            #else
+            message = error.localizedDescription
+            #endif
+            return false
+        }
     }
     func refreshPower() async {
-        guard !powerBusy,let token,!settings.address.isEmpty else {return}
+        guard !powerBusy,let token else { return }
+        #if UNIFIED_DESK
+        guard running, !activeSettings.address.isEmpty else { return }
+        #else
+        guard !settings.address.isEmpty else { return }
+        #endif
         powerBusy=true;defer {powerBusy=false}
+        #if UNIFIED_DESK
+        let config = activeSettings, gen = generation
+        #else
         let config=Settings.load(),gen=generation
+        #endif
         let entities=Array(Set([config.entities[0],Meter.home.entities[0],Meter.control.entities[0]]))
         var result:[String:Reading]=[:]
         await withTaskGroup(of:(String,Reading).self) {group in
@@ -143,16 +372,30 @@ enum TokenStore {
         next.meterPowers=[:]
         for meter in [Meter.home,Meter.control] {next.meterPowers?[meter.rawValue]=result[meter.entities[0]]}
         next.connectionIssue=powerIssue;next.receivedAt=Date();snapshot=next
+        #if !UNIFIED_DESK
         saveSnapshot()
+        #endif
     }
+    #if !UNIFIED_DESK
     private func saveSnapshot() {
         if let data=try? JSONEncoder().encode(snapshot) {try? data.write(to:Self.cache,options:.atomic);try? FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:Self.cache.path)}
     }
+    #endif
     func refresh(force:Bool = false) async {
-        guard !busy, let token, !settings.address.isEmpty else { return }
+        guard !busy, let token else { return }
+        #if UNIFIED_DESK
+        guard running, !activeSettings.address.isEmpty else { return }
+        #else
+        guard !settings.address.isEmpty else { return }
+        #endif
         busy = true; defer { busy = false }
+        #if UNIFIED_DESK
+        let gen = generation, config = activeSettings
+        #else
         let gen = generation; let config = Settings.load()
+        #endif
         if force {await refreshPower()}
+        guard generation == gen else { return }
         let all = force || Date().timeIntervalSince(lastTotals) >= 300
         let indexes = all ? Array(1..<5) : []
         let extraDue=force || Date().timeIntervalSince(lastExtras) >= 60
@@ -199,13 +442,21 @@ enum TokenStore {
         else if let missing=ExtraMetric.allCases.first(where:{snapshot.extras?[$0.rawValue]?.issue != nil}) {
             message="\(missing.label)：\(snapshot.extras?[missing.rawValue]?.issue ?? "不可用")。其他读数正常更新。"
         }
-        else { message = "已连接。功率每 1 秒检查，NAS/环境每 60 秒读取；电表有新读数后更新卡片。" }
+        else {
+            #if UNIFIED_DESK
+            message = "已连接。功率按显示需求采集，NAS 和环境读数每分钟更新。"
+            #else
+            message = "已连接。功率每 1 秒检查，NAS/环境每 60 秒读取；电表有新读数后更新卡片。"
+            #endif
+        }
+        #if !UNIFIED_DESK
         if let data = try? JSONEncoder().encode(snapshot) {
             try? data.write(to:Self.cache,options:.atomic)
             try? FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:Self.cache.path)
         }
         // macOS applies its own timeline budget; requests are deliberately limited.
         if all || force { WidgetCenter.shared.reloadTimelines(ofKind:"HomeEnergyWidget") }
+        #endif
         refreshOverviewIfNeeded(force:force,settings:config,token:token)
     }
     private func refreshOverviewIfNeeded(force:Bool,settings:Settings,token:String) {
@@ -223,12 +474,24 @@ enum TokenStore {
             var duck = self.snapshot.duckWeather ?? DuckWeather()
             duck.observe(weather.weatherCondition,at:weather.weatherFetchedAt,now:Date())
             self.snapshot.duckWeather = duck
+            #if UNIFIED_DESK
+            DeskSignals.shared.homeWeather = weather.weatherFetchedAt.map { date in
+                DeskWeather(temperature: weather.outdoorTemperature, humidity: weather.outdoorHumidity,
+                            pm25: weather.outdoorPM25, symbol: weather.weatherSymbol,
+                            condition: weather.weatherText, checkedAt: date.timeIntervalSince1970,
+                            timezone: settings.timezone)
+            }
+            #else
             self.saveSnapshot()
-            HomeDiagnostics.write("data-health",value:OverviewParser.diagnostics(details:details,now:Date()))
+            #endif
+            if HomeDiagnostics.enabled {
+                HomeDiagnostics.write("data-health",value:OverviewParser.diagnostics(details:details,now:Date()))
+            }
             if includeHistory { self.lastHistory = Date() }
             self.overviewTask = nil
         }
     }
+    #if !UNIFIED_DESK
     func startBroker() {
         lastBrokerAttempt = Date()
         do {
@@ -287,6 +550,7 @@ enum TokenStore {
             }
         }
     }
+    #endif
 }
 
 struct SettingsView:View {
@@ -296,14 +560,44 @@ struct SettingsView:View {
     @State private var showDemo = false
     var body:some View {
         VStack(alignment:.leading,spacing:20) {
+            #if UNIFIED_DESK
+            if !store.accessMessage.isEmpty {
+                Text(store.accessMessage).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
+            if store.checkingAccess { Text("正在确认连接…").foregroundStyle(.secondary) }
+            if store.savedAddress == nil {
+                Button("读取旧版家庭设置") { token = ""; store.prepareLegacyImport() }
+                if let legacy = store.legacyCandidate, legacy.settings.address == store.settings.address {
+                    Button("授权并沿用旧版连接") {
+                        Task { await store.authorize(interactive: true, importing: true) }
+                    }.disabled(!token.isEmpty)
+                }
+            }
+            if let address = store.savedAddress, address == store.settings.address {
+                Toggle("启动时自动恢复此 HA 连接的钥匙串授权",
+                       isOn: Binding(get: { store.automaticAuthorization }, set: store.setAutomaticAuthorization))
+                Text("仅对已保存的连接生效。下次启动时系统可能询问一次，取消或拒绝后自动关闭。")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if store.token == nil {
+                    Button("重新授权钥匙串") { Task { await store.authorize(interactive: true) } }
+                }
+            }
+            #else
             Text("同一个 Home Assistant 连接，为概览窗口与桌面组件提供数据。").foregroundStyle(.secondary)
+            #endif
             GroupBox("Home Assistant") {
                 VStack(alignment:.leading,spacing:12) {
                     LabeledContent("HA 地址") {
                         TextField("http://homeassistant.local:8123",text:$store.settings.address)
                     }
                     LabeledContent("访问令牌") {
+                        #if UNIFIED_DESK
+                        SecureField(store.token != nil && store.savedAddress == store.settings.address
+                                    ? "令牌已保存（留空沿用）" : "此地址的长期访问令牌", text: $token)
+                            .onChange(of: store.settings.address) { _, _ in token = "" }
+                        #else
                         SecureField(store.token == nil ? "长期访问令牌" : "令牌已保存（留空沿用）",text:$token)
+                        #endif
                     }
                     Text("令牌只保存在本机钥匙串。HTTP 仅建议用于可信局域网；远程请使用 HTTPS。").font(.system(size:10)).foregroundStyle(.secondary)
                     Link("访问令牌创建说明",destination:URL(string:"https://www.home-assistant.io/docs/authentication/#your-account-profile")!).font(.callout)
@@ -311,8 +605,10 @@ struct SettingsView:View {
             }
             GroupBox("监测内容") {
                 VStack(alignment:.leading,spacing:14) {
-                    Picker("电表",selection:$store.settings.meter) { ForEach(Meter.allCases) { Text($0.label).tag($0) } }
-                        .onChange(of:store.settings.meter) { _,meter in if meter != .custom { store.settings.entities = meter.entities } }
+                    Picker("电表",selection:Binding(get: { store.settings.meter }, set: { meter in
+                        store.settings.meter = meter
+                        if meter != .custom { store.settings.entities = meter.entities }
+                    })) { ForEach(Meter.allCases) { Text($0.label).tag($0) } }
                     LabeledContent("组件标题") {TextField("组件标题",text:$store.settings.title)}
                     DisclosureGroup("实体映射（可修改）") {
                         ForEach(0..<5,id:\.self) { i in TextField(["实时功率","今日用电","今日电费","本月用电","本月电费"][i],text:$store.settings.entities[i]).font(.system(size:10,design:.monospaced)) }
@@ -339,6 +635,9 @@ struct SettingsView:View {
                 }.buttonStyle(.borderedProminent).disabled(store.busy)
                 Button("刷新全部") { Task { await store.refresh(force:true) } }.disabled(store.busy || store.token == nil)
             }
+            #if UNIFIED_DESK
+            if store.token != nil { Text(store.message).font(.callout).foregroundStyle(.secondary) }
+            #else
             Text(store.brokerIssue ?? store.message).font(.callout).foregroundStyle(store.brokerIssue == nil ? Color.secondary : .orange).fixedSize(horizontal:false,vertical:true)
             DisclosureGroup("系统小组件预览与添加方法") {
                 VStack(alignment:.leading,spacing:16) {
@@ -355,10 +654,15 @@ struct SettingsView:View {
                     Text("点击组件主体打开家庭概览；左上标题打开 HA 网页；胶囊文字打开本连接设置页。")
                 }.font(.callout).foregroundStyle(.secondary).padding(.top,12)
             }
+            #endif
         }.frame(maxWidth:.infinity,alignment:.leading)
+        #if UNIFIED_DESK
+        .disabled(store.checkingAccess)
+        #endif
     }
 }
 
+#if !UNIFIED_DESK
 private struct HomeGeneralSettings:View {
     let setLoginEnabled:(Bool)->Void
     let showOverview:()->Void
@@ -635,3 +939,4 @@ private struct PowerArcSettings:View {
     @AppStorage("powerArc.enabled") private var enabled=true
     var body:some View {Toggle("水面动画",isOn:$enabled).help("电表可用时显示；减少动态效果开启时静止") }
 }
+#endif

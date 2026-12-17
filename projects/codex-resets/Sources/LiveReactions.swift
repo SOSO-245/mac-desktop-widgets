@@ -57,7 +57,30 @@ private struct NudgePostReply: Decodable {
     private var worker: Task<Void, Never>?
     private var socket: URLSessionWebSocketTask?
     private var pulse: Timer?
+    #if UNIFIED_DESK
+    var animate = false
+    func shutdown() {
+        setActive(false)
+        session.invalidateAndCancel()
+    }
+    private var pending = 0 {
+        didSet {
+            guard pending > 0 && active && animate else {
+                pulse?.invalidate()
+                pulse = nil
+                return
+            }
+            guard pulse == nil else { return }
+            let t = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+                Task { @MainActor in self?.emit() }
+            }
+            RunLoop.main.add(t, forMode: .common)
+            pulse = t
+        }
+    }
+    #else
     private var pending = 0
+    #endif
     private let session: URLSession
 
     init(platform: ResetPlatform = .codex, demo: Bool = false, session: URLSession? = nil) {
@@ -94,11 +117,13 @@ private struct NudgePostReply: Decodable {
             pending = 0; hearts = []; connected = false
             return
         }
+        #if !UNIFIED_DESK
         let t = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.emit() }
         }
         RunLoop.main.add(t, forMode: .common)
         pulse = t
+        #endif
         if isDemo {
             connected = true
             pending = 1
@@ -135,6 +160,9 @@ private struct NudgePostReply: Decodable {
         count = tracker.value?.count
         since = tracker.value?.date
         guard active else { return }
+        #if UNIFIED_DESK
+        guard animate else { return }
+        #endif
         // Bounded animation queue; never allocate a particle array from an untrusted counter.
         if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             pending = min(1000, pending + min(delta, 1000))

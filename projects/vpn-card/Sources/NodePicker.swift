@@ -34,8 +34,28 @@ final class NodePickerWindowController: NSObject, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    #if UNIFIED_DESK
+    var onClosed: (() -> Void)?
+
+    func close() { window?.close() }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let panel = notification.object as? NSWindow, panel === window else { return }
+        panel.delegate = nil
+        panel.contentView = nil
+        window = nil
+        flclash.onSelectionChanged = nil
+        shadowrocket.onSelectionChanged = nil
+        flclash.close()
+        shadowrocket.cancel()
+        let notify = onClosed
+        onClosed = nil
+        notify?()
+    }
+    #else
     func close() { flclash.close(); shadowrocket.cancel(); window?.orderOut(nil) }
     func windowWillClose(_ notification: Notification) { flclash.close(); shadowrocket.cancel() }
+    #endif
 }
 
 private struct FlClashNodePickerView: View {

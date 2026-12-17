@@ -128,12 +128,59 @@ private final class FixtureWindow: NSWindow {
         expect(FixtureWindows.presented.last === first, "Repeated openings must reuse one window")
         rocket.onSelectionChanged?()
         expect(newChanges == 1 && oldChanges == 0, "A reused picker must replace the old change callback")
+        #if UNIFIED_DESK
+        var closed = 0
+        picker.onClosed = { closed += 1 }
+        #endif
         picker.close()
         expect(!clash.opened && !rocket.opened && clash.closes == 3 && rocket.cancels == 3, "Programmatic closing must cancel both controllers")
+        #if UNIFIED_DESK
+        picker.close()
+        expect(first.contentView == nil && first.delegate == nil, "Closing must detach hosted content and delegate")
+        expect(clash.onSelectionChanged == nil && rocket.onSelectionChanged == nil && picker.onClosed == nil, "Closing must clear callbacks")
+        expect(closed == 1, "Owner must be notified once even after a duplicate close")
+        picker.onClosed = { closed += 1 }
+        picker.show(client: .flclash, preferredGroup: nil) {}
+        let second = FixtureWindows.presented.last!
+        expect(second !== first && second.contentView != nil, "Reopening must get a fresh view tree")
+        first.close()
+        expect(clash.opened && closed == 1, "A stale close must not affect the new picker")
+        second.close()
+        expect(second.contentView == nil && second.delegate == nil && closed == 2, "Native close must also release hosted content")
+        #else
         picker.show(client: .flclash, preferredGroup: nil) {}
         first.close()
+        #endif
         expect(!clash.opened && !rocket.opened && clash.closes == 5 && rocket.cancels == 5, "Closing the native window must cancel both controllers")
         expect(FixtureWindows.presented.allSatisfy { !$0.isVisible }, "Fixture lifecycle checks must never display a picker")
+        #if UNIFIED_DESK
+        for turn in 0..<6 {
+            weak var view: NSView?
+            weak var window: NSWindow?
+            weak var controller: NodePickerWindowController?
+            weak var oldClash: FlClashNodeController?
+            weak var oldRocket: ShadowrocketNodeController?
+            autoreleasepool {
+                var owner: NodePickerWindowController? = NodePickerWindowController()
+                controller = owner
+                owner?.onClosed = { owner = nil }
+                owner?.show(client: turn.isMultiple(of: 2) ? .flclash : .shadowrocket, preferredGroup: nil) {}
+                oldClash = FlClashNodeController.instance
+                oldRocket = ShadowrocketNodeController.instance
+                window = FixtureWindows.presented.last
+                view = window?.contentView
+                expect(view != nil, "A new picker needs a host")
+                if turn.isMultiple(of: 2) { owner?.close() } else { window?.close() }
+                expect(owner == nil, "Window owner must release its controller")
+                FixtureWindows.presented.removeAll()
+                FlClashNodeController.instance = nil
+                ShadowrocketNodeController.instance = nil
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+            expect(view == nil && window == nil, "Window and SwiftUI host should be deallocated")
+            expect(controller == nil && oldClash == nil && oldRocket == nil, "The closed picker must release all models and observers")
+        }
+        #endif
         print("Node picker interaction: \(checks) checks passed; no real controllers or network linked")
     }
 }

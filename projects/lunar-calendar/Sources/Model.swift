@@ -144,6 +144,14 @@ final class HolidayNoRedirect:NSObject,URLSessionTaskDelegate,@unchecked Sendabl
 }
 actor HolidayStore {
     static let shared=HolidayStore()
+    #if UNIFIED_DESK
+    private var stopped = false
+    func stop() {
+        stopped = true
+        pending.values.forEach { $0.cancel() }
+        session.invalidateAndCancel()
+    }
+    #endif
     let defaults:UserDefaults
     let session:URLSession
     var pending:[Int:Task<String,Never>]=[:]
@@ -175,6 +183,9 @@ actor HolidayStore {
         return result
     }
     func update(year:Int,force:Bool,now:Date) async -> String {
+        #if UNIFIED_DESK
+        guard !stopped else { return "已暂停" }
+        #endif
         if let task=pending[year] { return await task.value }
         if let last=defaults.object(forKey:"attempt-\(year)") as? Date,last<=now {
             let throttled=force ? now.timeIntervalSince(last)<30 : Almanac.gregorian.isDate(last,inSameDayAs:now)

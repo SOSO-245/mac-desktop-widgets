@@ -23,6 +23,7 @@ struct CostReport { var totals: [String: Decimal]; var points: [CostPoint] }
 struct Snapshot: Codable {
     var siliconBalance: Record<SiliconAmount>?
     var siliconMonthly: Record<SiliconAmount>?
+    var siliconOtherMonth: Record<SiliconAmount>?
     var costHistory: Record<[CostPoint]>?
     var hourly: Record<[UsagePoint]>?
     var weekly: Record<[UsagePoint]>?
@@ -94,6 +95,7 @@ final class APIClient {
         self.session = session ?? URLSession(configuration: c, delegate: NoRedirect(), delegateQueue: nil)
     }
     func get(_ url: URL, key: String) async throws -> [String: Any] {
+        try Task.checkCancellation()
         guard url.scheme == "https", ["api.openai.com", "api.deepseek.com"].contains(url.host ?? "") else { throw APIProblem(message: "地址不受支持") }
         var r = URLRequest(url: url); r.httpMethod = "GET"
         r.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")

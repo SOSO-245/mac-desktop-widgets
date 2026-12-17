@@ -264,15 +264,37 @@ final class ShadowrocketMonitor: ObservableObject {
     private var probeConnection: NWConnection?
     private var probeTimeout: Task<Void, Never>?
     init(reader: ShadowrocketDiskReader? = nil) { diskReader = reader ?? .shared }
+    private var resting = false
+    private var lightweight = false
+    #if UNIFIED_DESK
+    func setActivity(lightweight: Bool, resting: Bool) {
+        self.lightweight = lightweight
+        guard self.resting != resting else { return }
+        self.resting = resting
+        guard task != nil else { return }
+        if resting {
+            cancelProbe()
+            previousVPNCounter = nil
+            clearSpeeds()
+        } else { refresh() }
+    }
+    #endif
 
     func start() {
         guard task == nil else { return }
         generation = UUID()
         generationStartedAt = ProcessInfo.processInfo.systemUptime
         task = Task { [weak self] in
+            var tick = 0
             while !Task.isCancelled {
                 guard let self else { return }
-                self.refresh()
+                if self.resting {
+                    if tick % 30 == 0 { self.refreshMetadata() }
+                } else if self.lightweight && tick % 12 != 0 {
+                    self.readTraffic()
+                    self.updateLatencyDisplay()
+                } else { self.refresh() }
+                tick += 1
                 do { try await Task.sleep(nanoseconds: 1_000_000_000) }
                 catch { return }
             }

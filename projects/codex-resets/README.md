@@ -1,6 +1,12 @@
 # Codex 重置
 
-[Mac 1.5.5 下载](https://github.com/SOSO-245/mac-desktop-widgets/releases/download/v2026.12.17-r1/codex-resets-macos.zip) · [本次变更](../../CHANGELOG.md)
+[桌面工具箱统一版](../../README.md) · [构建与测试](../../docs/BUILD.md) · [变更记录](../../CHANGELOG.md)
+
+启用 Codex 重置后，在「AI 与 API 用量」调整显示。数据来自社区公告与统计，不读取个人账号额度。iPhone 脚本保持原样。
+
+## 旧版记录
+
+以下独立应用的安装、系统组件和更新步骤已停止维护。
 
 Mac 1.5.5 与 iPhone Scriptable 1.2.3 从 ResetWhen RSS 和 NextReset 的当前预告读取反重力团队公告。明确时间公布后显示倒计时，只有承诺时显示「时间待定」。没有明确预告时，卡片显示 ResetWhen 的未来 24 小时、3 天和 5 天等级和 ResetGemini 的催重置爱心速度。点击原帖可核对公告，点击预测可打开 ResetWhen 中文页。
 

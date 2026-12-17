@@ -1,0 +1,5 @@
+Host.swift
+MenuBarDisplay.swift
+MenuBarSettingsView.swift
+WidgetBroker.swift
+WidgetData.swift

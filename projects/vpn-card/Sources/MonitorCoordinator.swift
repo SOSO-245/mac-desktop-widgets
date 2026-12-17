@@ -28,6 +28,12 @@ final class MonitorCoordinator: ObservableObject {
         running = true
         if client == .flclash { flclash.start() } else { shadowrocket.start() }
     }
+    #if UNIFIED_DESK
+    func setActivity(lightweight: Bool, resting: Bool) {
+        flclash.setActivity(lightweight: lightweight, resting: resting)
+        shadowrocket.setActivity(lightweight: lightweight, resting: resting)
+    }
+    #endif
 
     func stop() {
         running = false

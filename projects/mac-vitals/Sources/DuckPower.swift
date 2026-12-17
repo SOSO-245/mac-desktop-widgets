@@ -57,6 +57,7 @@ struct DuckWeatherReading:Codable {
     }
 }
 
+#if !UNIFIED_DESK
 @MainActor final class DuckWeatherStore {
     private(set) var weather=DuckWeather()
     private(set) var timezone=TimeZone.current.identifier
@@ -87,3 +88,4 @@ struct DuckWeatherReading:Codable {
         }
     }
 }
+#endif

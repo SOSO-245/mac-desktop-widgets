@@ -138,7 +138,31 @@ struct CalendarUserData:Codable {
     }
 }
 enum CalendarDataStore {
+    #if UNIFIED_DESK
+    static var localURL: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("DesktopSuite/Calendar/state.json")
+    }
+
+    // Invoked only by the import button. Keep local preferences, never copy system links.
+    static func importingLegacy(into current: CalendarUserData, from file: URL) throws -> CalendarUserData {
+        guard current.birthdays.isEmpty, current.schedules.isEmpty else { throw CocoaError(.fileWriteFileExists) }
+        let info = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard info.isRegularFile == true, info.isSymbolicLink != true,
+              let size = info.fileSize, size < 1_000_000 else { throw CocoaError(.fileReadCorruptFile) }
+        let legacy = load(url: file)
+        guard !legacy.birthdays.isEmpty || !legacy.schedules.isEmpty,
+              Set(legacy.birthdays.map(\.id)).count == legacy.birthdays.count,
+              Set(legacy.schedules.map(\.id)).count == legacy.schedules.count
+        else { throw CocoaError(.fileReadCorruptFile) }
+        var next = current
+        next.birthdays = legacy.birthdays.map { var b = $0; b.contactID = nil; return b }
+        next.schedules = legacy.schedules.map { var s = $0; s.systemEventID = nil; return s }
+        return next
+    }
+    #else
     static var localURL:URL {FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/LunarCalendar/state.json")}
+    #endif
     static func load(url:URL?=nil)->CalendarUserData {
         guard let data=try? Data(contentsOf:url ?? localURL),data.count<1_000_000,let result=try? JSONDecoder().decode(CalendarUserData.self,from:data),result.birthdays.count<=2000,result.birthdays.allSatisfy(\.valid),result.schedules.count<=2000,result.schedules.allSatisfy(\.valid) else {return CalendarUserData()}
         return result

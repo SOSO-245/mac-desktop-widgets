@@ -23,7 +23,11 @@ enum Meter: String, CaseIterable, Identifiable, Codable {
 }
 
 struct Settings: Codable {
+    #if UNIFIED_DESK
+    var address = ""
+    #else
     var address = "http://homeassistant.local:8123"
+    #endif
     var meter: Meter = .home
     var entities = Meter.home.entities
     var title = "家庭概览"
@@ -45,7 +49,7 @@ struct Settings: Codable {
     }
     func baseURL() throws -> URL {
         guard let c = URLComponents(string: address.trimmingCharacters(in: .whitespacesAndNewlines)),
-              ["http", "https"].contains(c.scheme?.lowercased() ?? ""), c.host != nil,
+              ["http", "https"].contains(c.scheme?.lowercased() ?? ""), let host = c.host, !host.isEmpty,
               c.user == nil, c.password == nil, c.query == nil, c.fragment == nil,
               let u = c.url else { throw HAError.message("请填写 HA 的 http(s) 地址，不含账号、查询参数或 #。") }
         return u
@@ -149,18 +153,38 @@ struct Reading: Codable {
     }
 }
 
+#if UNIFIED_DESK
+// History imports can parse thousands of timestamps. Reuse both formatters
+// without sharing mutable Foundation state across concurrent HA fetches.
+private final class HomeDates: @unchecked Sendable {
+    static let shared = HomeDates()
+    private let lock = NSLock()
+    private let fractional = ISO8601DateFormatter()
+    private let plain = ISO8601DateFormatter()
+    private init() { fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds] }
+    func parse(_ text: String) -> Date? {
+        lock.withLock { fractional.date(from: text) ?? plain.date(from: text) }
+    }
+}
+func parseDate(_ string: String) -> Date? { HomeDates.shared.parse(string) }
+#else
 func parseDate(_ string: String) -> Date? {
     let formatter = ISO8601DateFormatter()
     formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
     return formatter.date(from: string) ?? ISO8601DateFormatter().date(from: string)
 }
+#endif
 
 struct Snapshot: Codable {
     var title = "家庭概览"
     var source = "住宅电表"
     var timezone = "Asia/Shanghai"
     var readings = Array(repeating: Reading(), count: 5)
+    #if UNIFIED_DESK
+    var connectionIssue: String? = "请在「家庭 HA」中设置连接"
+    #else
     var connectionIssue: String? = "请先打开「家庭概览」连接 HA"
+    #endif
     var receivedAt: Date?
     var demo = false
     var extras:[String:Reading]?
@@ -171,9 +195,27 @@ struct Snapshot: Codable {
         guard let reading=meterPowers?[meter.rawValue],reading.issue==nil,let fetched=reading.fetchedAt,now.timeIntervalSince(fetched)<120,now.timeIntervalSince(fetched)>=(-60),let source=reading.sourceTime,now.timeIntervalSince(source)<180,now.timeIntervalSince(source)>=(-60),let value=reading.value,value.isFinite,value>=0 else {return nil}
         return value
     }
+    // The aggregate may get a new HA timestamp when only one meter reports.
+    func requiresMeterPair(at now:Date) -> Bool {
+        !demo && source == Meter.residential.label &&
+            (meterPower(.control,now:now) == nil || meterPower(.home,now:now) == nil)
+    }
+    func lastMeterReport(_ meter:Meter, at now:Date) -> String? {
+        guard let reading = meterPowers?[meter.rawValue], reading.issue == nil,
+              reading.value != nil, let date = reading.sourceTime,
+              now.timeIntervalSince(date) >= 180 else { return nil }
+        let zone = TimeZone(identifier:timezone) ?? .current
+        var calendar = Calendar(identifier:.gregorian)
+        calendar.timeZone = zone
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier:"en_US_POSIX")
+        formatter.timeZone = zone
+        formatter.dateFormat = calendar.isDate(date,inSameDayAs:now) ? "HH:mm" : "M/d HH:mm"
+        return formatter.string(from:date)
+    }
     func powerUnavailableReason(at now:Date = Date())->String? {
         guard !demo else { return nil }
-        if let meters=meterPowers, !meters.isEmpty {
+        if requiresMeterPair(at:now) || meterPowers?.isEmpty == false {
             let home=meterPower(.home,now:now) == nil
             let control=meterPower(.control,now:now) == nil
             if home && control { return "两户电表不可用" }
@@ -205,6 +247,7 @@ struct Snapshot: Codable {
         return "电瓶车＋已记录家充 · 客厅净化器 · 费用估算"
     }
     func value(_ index: Int, now: Date = Date()) -> Double? {
+        if index == 0 && requiresMeterPair(at:now) { return nil }
         guard readings.indices.contains(index), let fetched = readings[index].fetchedAt else { return nil }
         var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(identifier: timezone) ?? .current
         if index == 1 || index == 2 { guard cal.isDate(fetched, inSameDayAs: now) else { return nil } }
@@ -289,7 +332,7 @@ final class HAClient: @unchecked Sendable {
 enum PowerMenuTone { case green, pink, purple, unavailable }
 extension Snapshot {
     func menuPowerValue(at now: Date = Date()) -> Double? {
-        guard !demo, let reading = readings.first, reading.issue == nil,
+        guard !demo, !requiresMeterPair(at:now), let reading = readings.first, reading.issue == nil, !reading.partial,
               let fetched = reading.fetchedAt, now.timeIntervalSince(fetched) >= -60,
               now.timeIntervalSince(fetched) < 120,
               reading.sourceTime.map({ now.timeIntervalSince($0) <= 180 }) ?? false,
@@ -318,7 +361,11 @@ enum LocalEntityMap {
         return [:] // Tests must never read a user's device mapping.
         #else
         let base=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
+        #if UNIFIED_DESK
+        let url=base.appendingPathComponent("DesktopSuite/Home/entity-overrides.json")
+        #else
         let url=base.appendingPathComponent("HomeEnergy/entity-overrides.json")
+        #endif
         guard let bytes=try? Data(contentsOf:url) else{return [:]}
         return decode(bytes)
         #endif

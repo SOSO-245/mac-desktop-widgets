@@ -62,6 +62,13 @@ struct MetWeatherForecast {
 }
 actor MetWeatherClient {
     static let shared=MetWeatherClient()
+    #if UNIFIED_DESK
+    private var stopped = false
+    func stop() {
+        stopped = true
+        tasks.values.forEach { $0.cancel() }
+    }
+    #endif
     private struct Cache:Codable {var data:Data;var expires:Date;var modified:String?}
     private var cache:[String:Cache]=[:]
     private var tasks:[String:Task<Data,Error>]=[:]
@@ -73,6 +80,9 @@ actor MetWeatherClient {
         return max(server,now.addingTimeInterval(3600))
     }
     func forecast(_ city:WeatherCity) async throws->MetWeatherForecast {
+        #if UNIFIED_DESK
+        guard !stopped else { throw CancellationError() }
+        #endif
         guard city.valid else{throw URLError(.badURL)}
         let key=Self.coordinate(city.latitude)+"_"+Self.coordinate(city.longitude)
         let file=folder.appendingPathComponent(key+".json")

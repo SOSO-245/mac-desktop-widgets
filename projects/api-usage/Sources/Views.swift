@@ -18,19 +18,37 @@ struct Card: View {
     var refresh: () -> Void = {}
     var lock: () -> Void = {}
     var settings: () -> Void = {}
+    #if UNIFIED_DESK
+    var locked = true
+    var glass = true
+    var brightness = -45.0
+    var transparency = 20.0
+    #else
     @AppStorage("locked") var locked = true
-    @AppStorage("darkness") var darkness = 0.65
-    @AppStorage("selection") var selection = "openai"
     @AppStorage("glass") var glass = true
     @AppStorage("brightness") var brightness = -45.0
     @AppStorage("transparency") var transparency = 20.0
+    #endif
+    @AppStorage("darkness") var darkness = 0.65
+    @AppStorage("selection") var selection = "openai"
     func openProvider(_ p: String) {
+        guard !store.preview else { return }
         if p == "gemini" { store.focusGemini = true; settings(); return }
         if p == "siliconflow" { SiliconWebLogin.shared.show(); return }
         let url = p == "openai" ? "https://platform.openai.com/usage" : p == "deepseek" ? "https://platform.deepseek.com/usage" : "https://cloud.siliconflow.cn/"
         NSWorkspace.shared.open(URL(string: url)!)
     }
     var points: [CostPoint] { store.snapshot.costHistory?.value ?? [] }
+    private var siliconCaption: String {
+        #if UNIFIED_DESK
+        if store.siliconNeedsLogin { return "请重新网页登录并保存 ↗" }
+        #endif
+        if size == "large" {
+            return store.snapshot.siliconBalance.map { "网页缓存 " + $0.date.formatted(date: .omitted,time: .shortened) } ?? "余额需在官网手动缓存"
+        }
+        return store.siliconCurrentBill.map { "网页缓存 · 本月 " + money($0.value.amount, $0.value.currency) } ??
+            (store.snapshot.siliconBalance == nil ? "登录后缓存" : "网页缓存 · 本月账单待同步")
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: size == "large" ? 10 : size == "medium" ? 6 : 8) {
             HStack(spacing: 7) {
@@ -47,15 +65,31 @@ struct Card: View {
         .foregroundStyle(.white).padding(.horizontal, size == "small" ? 14 : 19).padding(.vertical, size == "medium" ? 10 : size == "small" ? 14 : 16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background {
-            ZStack {
-                if !store.preview && glass { Glass(radius: 28) }
-                else { Color(red: 0.04, green: 0.10, blue: 0.18).opacity(1-transparency/100) }
-                LinearGradient(colors: [Color(red: 0.04, green: 0.14, blue: 0.24).opacity(darkness * (1-transparency/100)), Color(red: 0.13, green: 0.09, blue: 0.25).opacity(darkness * (1-transparency/100))], startPoint: .topLeading, endPoint: .bottomTrailing)
-                (brightness > 0 ? Color.white : Color.black).opacity(abs(brightness)/100 * 0.25)
-            }
+            #if UNIFIED_DESK
+            if !glass { coloredBackground }
+            #else
+            coloredBackground
+            #endif
         }
         .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).strokeBorder(.white.opacity(0.24), lineWidth: 0.65))
+        .overlay {
+            #if UNIFIED_DESK
+            if !glass { cardBorder }
+            #else
+            cardBorder
+            #endif
+        }
+    }
+    private var cardBorder: some View {
+        RoundedRectangle(cornerRadius: 28, style: .continuous).strokeBorder(.white.opacity(0.24), lineWidth: 0.65)
+    }
+    private var coloredBackground: some View {
+        ZStack {
+            if !store.preview && glass { Glass(radius: 28) }
+            else { Color(red: 0.04, green: 0.10, blue: 0.18).opacity(1-transparency/100) }
+            LinearGradient(colors: [Color(red: 0.04, green: 0.14, blue: 0.24).opacity(darkness * (1-transparency/100)), Color(red: 0.13, green: 0.09, blue: 0.25).opacity(darkness * (1-transparency/100))], startPoint: .topLeading, endPoint: .bottomTrailing)
+            (brightness > 0 ? Color.white : Color.black).opacity(abs(brightness)/100 * 0.25)
+        }
     }
     var large: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -98,7 +132,7 @@ struct Card: View {
                     Text(store.snapshot.siliconBalance.map { money($0.value.amount,$0.value.currency) } ?? "—").font(.system(size: 21, weight: .medium, design: .rounded)).monospacedDigit().foregroundStyle(.cyan).lineLimit(1).minimumScaleFactor(0.52)
                     HStack(spacing: 4) {
                         Circle().fill(store.snapshot.siliconBalance == nil ? Color.gray : .orange).frame(width: 4,height: 4)
-                        Text(store.snapshot.siliconBalance.map { "网页缓存 " + $0.date.formatted(date: .omitted,time: .shortened) } ?? "登录后缓存")
+                        Text(siliconCaption).lineLimit(1).minimumScaleFactor(0.8)
                     }.font(.system(size: 9)).foregroundStyle(muted)
                     Spacer(minLength: 1)
                     Text("本月账单 · " + (store.siliconCurrentBill.map { money($0.value.amount,$0.value.currency) } ?? "待同步"))
@@ -153,8 +187,7 @@ struct Card: View {
                     Spacer(minLength: 2)
                     metric("硅基流动 余额", store.snapshot.siliconBalance.map { money($0.value.amount, $0.value.currency) } ?? "—",
                            color: .cyan, provider: "siliconflow", help: "打开硅基流动官网与账单同步窗口")
-                    Text(store.siliconCurrentBill.map { "网页缓存 · 本月 " + money($0.value.amount, $0.value.currency) } ??
-                         (store.snapshot.siliconBalance == nil ? "登录后缓存" : "网页缓存 · 本月账单待同步"))
+                    Text(siliconCaption)
                         .font(.system(size: 8)).foregroundStyle(muted).minimumScaleFactor(0.75).lineLimit(1)
                         .onTapGesture { openProvider("siliconflow") }
                 }.frame(maxWidth: .infinity, alignment: .leading)
@@ -218,8 +251,9 @@ struct SettingsPanel: View {
     @State private var deepKey = ""
     @State private var project = UserDefaults.standard.string(forKey: "project") ?? ""
     @AppStorage("interval") private var interval = 5
-    @AppStorage("size") private var size = "large"
     @AppStorage("selection") private var selection = "openai"
+    #if !UNIFIED_DESK
+    @AppStorage("size") private var size = "large"
     @AppStorage("darkness") private var darkness = 0.65
     @AppStorage("glass") private var glass = true
     @AppStorage("brightness") private var brightness = -45.0
@@ -229,12 +263,16 @@ struct SettingsPanel: View {
     @AppStorage("desktopVisible") private var desktopVisible = true
     @AppStorage("locked") private var locked = true
     @State private var login = SMAppService.mainApp.status == .enabled
+    #endif
     var body: some View {
         ScrollViewReader { reader in
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 Text("API 用量卡片").font(.largeTitle.bold())
                 Text("OpenAI · Google Gemini · DeepSeek · 硅基流动国内站").foregroundStyle(.secondary)
+                #if UNIFIED_DESK
+                ConnectionAccessPanel(store: store)
+                #endif
                 GroupBox("OpenAI · 组织 API 统计") {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("读取自选周期费用和文本生成 Token / 请求数（UTC 日统计）。需要组织 Admin Key；不读取 ChatGPT 或 Codex 订阅套餐。余额暂无官方公开接口。").font(.callout).foregroundStyle(.secondary)
@@ -301,16 +339,27 @@ struct SettingsPanel: View {
                 }
                 GroupBox("硅基流动 · 国内站") {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("保存登录后，应用运行期间约每 30 分钟同步本月账单。余额可在官网页手动缓存。").foregroundStyle(.secondary)
+                        Text("保存登录后，每 30 分钟同步北京时间本月账单。余额需在官网余额页手动缓存。").foregroundStyle(.secondary)
                         Text(silicon.billingStatus).font(.callout)
                         if let r = store.snapshot.siliconBalance { Text("网页余额：" + money(r.value.amount,r.value.currency) + " · 缓存 " + r.date.formatted()).font(.callout) }
                         if let r = store.snapshot.siliconMonthly { Text((r.period ?? "账单") + "账单金额：" + money(r.value.amount,r.value.currency) + " · 缓存 " + r.date.formatted()).font(.callout) }
+                        if let r = store.snapshot.siliconOtherMonth, r.period != store.snapshot.siliconMonthly?.period {
+                            Text((r.period ?? "") + " 历史账单 " + money(r.value.amount, r.value.currency)).font(.callout)
+                        }
                         HStack { Button("登录与账单…") { silicon.show() }; Link("打开控制台 ↗", destination: URL(string: "https://cloud.siliconflow.cn/")!); Link("接口公告 ↗", destination: URL(string: "https://docs.siliconflow.cn/docs/release-notes/overview")!) }
                     }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 GroupBox("显示与刷新") {
                     VStack(alignment: .leading, spacing: 12) {
                         Picker("自动刷新", selection: $interval) { ForEach([1,5,15,30], id: \.self) { Text("\($0) 分钟").tag($0) } }.onChange(of: interval) { _, _ in store.schedule() }
+                        #if UNIFIED_DESK
+                        Picker("菜单栏和小号卡片指标", selection: $selection) {
+                            Text("OpenAI 本期费用").tag("openai")
+                            Text("Gemini 赠金 / 预付").tag("gemini")
+                            Text("DeepSeek 余额").tag("deepseek")
+                            Text("OpenAI 本期 Token").tag("tokens")
+                        }
+                        #else
                         Picker("桌面卡片", selection: $size) { Text("小号").tag("small"); Text("中号").tag("medium"); Text("大号").tag("large") }.pickerStyle(.segmented)
                         Picker("菜单栏 / 小号卡片指标", selection: $selection) { Text("OpenAI 本期费用").tag("openai"); Text("Gemini 赠金 / 预付").tag("gemini"); Text("DeepSeek 余额").tag("deepseek"); Text("OpenAI 本期 Token").tag("tokens") }
                         Picker("菜单栏颜色", selection: $menuColor) { Text("荧光绿").tag("mint"); Text("青色").tag("cyan"); Text("粉红").tag("pink"); Text("白色").tag("white") }
@@ -325,13 +374,21 @@ struct SettingsPanel: View {
                             do { if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }; store.message = SMAppService.mainApp.status == .requiresApproval ? "请在系统登录项中允许启动" : "登录启动设置已更新" }
                             catch { store.message = "登录启动设置失败，请将应用移到应用程序目录后重试"; login = SMAppService.mainApp.status == .enabled }
                         }
+                        #endif
                     }.padding(10)
                 }
+                #if !UNIFIED_DESK
                 GroupBox("软件更新") { AppUpdater.shared.settingsContent.padding(10) }
-                HStack { Button(store.refreshing ? "正在刷新…" : "刷新全部") { Task { await store.refresh(manual: true) } }.disabled(store.refreshing); Text(store.message).foregroundStyle(.secondary) }
+                #endif
+                HStack { Button(store.refreshing ? "正在刷新…" : "刷新全部") { store.requestRefresh(manual: true) }.disabled(store.refreshing); Text(store.message).foregroundStyle(.secondary) }
                 Text("密钥仅保存在本机钥匙串。只读统计，不发起模型调用。缓存数据可能滞后，以平台账单为准。").font(.caption).foregroundStyle(.secondary)
             }.padding(26)
-        }.frame(width: 660, height: 740)
+        }
+        #if UNIFIED_DESK
+        .frame(maxWidth: .infinity, minHeight: 430, maxHeight: .infinity)
+        #else
+        .frame(width: 660, height: 740)
+        #endif
         .onAppear {
             creditDraft = store.creditSchedule
             if store.focusGemini {
@@ -342,9 +399,12 @@ struct SettingsPanel: View {
             if focus { reader.scrollTo("google", anchor: .top); store.focusGemini = false }
         }
         }
+        .onChange(of: selection) { _, _ in changed() }
+        #if !UNIFIED_DESK
         .onChange(of: size) { _, _ in changed() }.onChange(of: desktopVisible) { _, _ in changed() }
-        .onChange(of: selection) { _, _ in changed() }.onChange(of: locked) { _, _ in changed() }
+        .onChange(of: locked) { _, _ in changed() }
         .onChange(of: menuIcon) { _, _ in changed() }.onChange(of: menuColor) { _, _ in changed() }
+        #endif
     }
     func errorText(_ fields: [String]) -> some View {
         VStack(alignment: .leading) { ForEach(fields, id: \.self) { field in if let e = store.errors[field] { Text(e).font(.caption).foregroundStyle(.orange) } } }

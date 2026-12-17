@@ -74,6 +74,12 @@ final class SiteLatencyMonitor: ObservableObject {
     private var menuSite = "Google", identity = ""
     private var timer: Task<Void,Never>?, round: Task<Void,Never>?
     private var generation = UUID()
+    #if UNIFIED_DESK
+    func suspendProbes() {
+        stop()
+        identity = ""
+    }
+    #endif
     func configure(large: Bool, menuSite: String, snapshot: MonitorSnapshot) {
         let key = snapshot.routeIdentity + "|\(snapshot.isConnected)"
         let scopeChanged = self.large != large || self.menuSite != menuSite

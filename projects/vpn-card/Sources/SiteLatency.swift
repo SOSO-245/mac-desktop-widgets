@@ -104,6 +104,7 @@ enum SiteRoute: Equatable {
     }
 }
 
+#if !UNIFIED_DESK
 // Each probe gets a fresh connection. No browser cookies, credentials, curlrc,
 // redirects, response bodies, or inherited proxy environment are used.
 @MainActor
@@ -135,6 +136,8 @@ final class SiteProbeProcess {
     }
 }
 
+#endif
+
 @MainActor
 final class SiteLatencyMonitor: ObservableObject {
     @Published private(set) var readings: [String: SiteReading] = [:]
@@ -151,6 +154,12 @@ final class SiteLatencyMonitor: ObservableObject {
     private var lastAttempt: Date?
     private var refreshRequested: Set<String> = []
 
+    #if UNIFIED_DESK
+    func suspendProbes() {
+        stop()
+        identity = ""
+    }
+    #endif
     func configure(large: Bool, menuSite: String, snapshot: MonitorSnapshot) {
         let enabled = true
         let scopeChanged = self.large != large || self.menuSite != menuSite

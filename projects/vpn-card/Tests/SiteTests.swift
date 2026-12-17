@@ -28,6 +28,24 @@ import Foundation
         check(SiteRoute.proxy(7890).arguments == ["--proxy", "http://127.0.0.1:7890", "--noproxy", ""], "FlClash explicit proxy no bypass")
         check(SiteRoute.tunnel("utun7", "test").arguments.suffix(2) == ["--interface", "if!utun7"], "SR strictly bound to identified interface")
         check(SiteRoute.tunnel("utun7", "one") != SiteRoute.tunnel("utun7", "two"), "reconnect invalidates cached readings")
+        #if UNIFIED_DESK
+        let request = URLRequest(url: URL(string: "http://127.0.0.1:9090/configs")!)
+        check((try? FlClashAuthorization.apply(to: request, secret: "")) == nil, "no unauthenticated fallback")
+        check((try? FlClashAuthorization.apply(to: request, secret: "  ")) == nil, "no whitespace token")
+        check((try? FlClashAuthorization.apply(to: request, secret: "fixture"))?.value(forHTTPHeaderField: "Authorization") == "Bearer fixture", "valid in-memory authorization")
+        for invalid in [0, -1, 65_536] {
+            check(SiteProbeProcess.parameters(route: .proxy(invalid), interfaces: []) == nil, "invalid port fails closed")
+        }
+        check(SiteProbeProcess.parameters(route: .proxy(7890), interfaces: []) != nil, "native proxy configured")
+        check(SiteProbeProcess.parameters(route: .tunnel("utun1", "a"), interfaces: []) == nil, "no route without tunnel")
+        check(SiteProbeProcess.status(Data("HTTP/1.1 403 Forbidden\r\n".utf8)) == 403, "restricted HTTPS status")
+        check(SiteProbeProcess.status(Data("HTTP/1.0 200 OK\r\n".utf8)) == 200, "native HTTPS response")
+        check(SiteProbeProcess.status(Data("HTTP/1.1 200".utf8)) == nil, "partial response")
+        check(SiteProbeProcess.status(Data("garbage 200 OK\r\n".utf8)) == nil, "unknown protocol")
+        let worker = SiteProbeProcess()
+        let invalid = await worker.run(site: ProbeSite(id:"fixture",url:"https://example.invalid",mark:""), route:.proxy(7890))
+        check(invalid.status == "待检测", "only existing site set accepted")
+        #endif
         check(CardSize.medium.dimensions.width == 344 && CardSize.medium.dimensions.height == 164, "medium preserved")
         check(CardSize.large.dimensions.height == 344 && CardSize.small.dimensions.width == 220, "size definitions")
         // Fail closed when an identified interface disappears; must not silently

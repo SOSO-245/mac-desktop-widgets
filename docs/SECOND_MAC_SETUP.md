@@ -1,5 +1,7 @@
 # 另一台 Mac 安装与复现布局
 
+> 这是独立版的历史记录。当前安装和设置请查阅[桌面工具箱统一版](../README.md)。
+
 把参考截图与下面文字一同发给新电脑上的 Codex：
 
 > 请从 https://github.com/SOSO-245/mac-desktop-widgets 安装桌面工具箱，以及万年历、Mac 实时监测、Codex 重置、VPN 实时卡片。以仓库 main 的各应用独立 updates 清单和 Release 为准；发行可能是增量版本，不要只看仓库一个 Latest。工具箱至少 1.1.0。下载后核验摘要、应用身份和更新签名，不关闭系统安全校验。

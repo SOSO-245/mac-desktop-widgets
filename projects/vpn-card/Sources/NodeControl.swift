@@ -235,6 +235,9 @@ struct FlClashNodeCatalog {
         isLoading = true; error = nil; notice = nil
         loadTask = Task { [weak self] in
             guard let self else { return }
+            #if UNIFIED_DESK
+            guard self.isCurrent(token), !Task.isCancelled else { return }
+            #endif
             defer { if self.epoch == token { self.isLoading = false; self.loadTask = nil } }
             do {
                 let (current, preferred) = try self.readIdentity()

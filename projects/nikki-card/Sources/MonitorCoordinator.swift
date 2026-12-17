@@ -1,5 +1,8 @@
 import Foundation
 import Combine
+#if UNIFIED_DESK
+import LocalAuthentication
+#endif
 
 @MainActor
 final class MonitorCoordinator: ObservableObject {
@@ -10,15 +13,20 @@ final class MonitorCoordinator: ObservableObject {
     @Published var actionMessage = ""
     @Published private(set) var profiles: ConnectionProfiles
     private(set) var settings: ConnectionSettings
-    private let makeAPI: (ConnectionSettings) -> NikkiAPI
+    private let makeAPI: ((ConnectionSettings) -> NikkiAPI)?
+    private let refreshDefaults: UserDefaults
 
     init(profiles: ConnectionProfiles = .load(),
-         makeAPI: @escaping (ConnectionSettings) -> NikkiAPI = {
-             NikkiAPI(settings: $0, secret: Vault.read($0.endpoint))
-         }) {
+         refreshDefaults: UserDefaults = .standard,
+         makeAPI: ((ConnectionSettings) -> NikkiAPI)? = nil) {
         self.profiles = profiles
         self.settings = profiles.connection(profiles.selected)
         self.makeAPI = makeAPI
+        self.refreshDefaults = refreshDefaults
+        #if UNIFIED_DESK
+        loadStartupAccess()
+        #endif
+        loadRefreshInterval()
     }
     var source: MonitorSource { profiles.selected }
     var dashboard: String { profiles.dashboards[source.rawValue] ?? "" }
@@ -30,35 +38,65 @@ final class MonitorCoordinator: ObservableObject {
         settings = profiles.connection(target)
         switching = false; actionMessage = ""; subscriptionRefreshMessage = ""
         proxies = [:]; providers = [:]; snapshot = MonitorSnapshot()
-        start()
+        connect(interactive: false)
     }
     private(set) var api: NikkiAPI?
     var client: ProxyClient { .nikki }
     @Published var subscriptionRefreshing = false
     @Published var subscriptionRefreshMessage = ""
-    @Published private(set) var subscriptionRefreshInterval = SubscriptionRefreshPolicy.interval(UserDefaults.standard.object(forKey: "subscriptionRefreshSeconds") as? Int)
+    @Published private(set) var subscriptionRefreshInterval = 0
     private var subscriptionTask: Task<Void,Never>?
+    private var automaticRefreshInFlight = false
+    private var intervalKey: String {
+        #if UNIFIED_DESK
+        // A legacy app's schedule must not opt the new host into controller PUTs.
+        return "hosted.providerRefresh.v1." + source.rawValue + "." + Data(settings.endpoint.utf8).base64EncodedString()
+        #else
+        return "subscriptionRefreshSeconds"
+        #endif
+    }
+    private func loadRefreshInterval() {
+        let stored = refreshDefaults.object(forKey: intervalKey) as? Int
+        #if UNIFIED_DESK
+        subscriptionRefreshInterval = stored.flatMap { SubscriptionRefreshPolicy.intervals.contains($0) ? $0 : nil } ?? 0
+        #else
+        subscriptionRefreshInterval = SubscriptionRefreshPolicy.interval(stored)
+        #endif
+    }
     func setSubscriptionRefreshInterval(_ seconds: Int) {
+        #if UNIFIED_DESK
+        guard SubscriptionRefreshPolicy.intervals.contains(seconds),
+              (try? ConnectionSettings.normalized(settings.endpoint)) != nil else { return }
+        if seconds == 0 && automaticRefreshInFlight {
+            subscriptionTask?.cancel()
+            subscriptionTask = nil
+            subscriptionRefreshing = false
+            automaticRefreshInFlight = false
+        }
+        #endif
         subscriptionRefreshInterval = SubscriptionRefreshPolicy.interval(seconds)
-        UserDefaults.standard.set(subscriptionRefreshInterval, forKey: "subscriptionRefreshSeconds")
+        refreshDefaults.set(subscriptionRefreshInterval, forKey: intervalKey)
         subscriptionRefreshMessage = subscriptionRefreshInterval == 0 ? "套餐定时刷新已关闭" : "已设置" + SubscriptionRefreshPolicy.title(subscriptionRefreshInterval)
     }
     func refreshSubscription(manual: Bool = true) {
+        guard manual || subscriptionRefreshInterval > 0 else { return }
         guard subscriptionTask == nil, snapshot.isConnected, let api else { return }
         guard let name = NikkiData.matchingProvider(group: settings.group, selected: settings.provider, proxies: proxies, providers: providers),
               let provider = providers[name], (provider["vehicleType"] as? String)?.lowercased() == "http" else {
             if manual { subscriptionRefreshMessage = "当前未匹配到可更新的网络订阅" }; return
         }
         let now = Date(), key = SubscriptionRefreshPolicy.key(endpoint: settings.endpoint, provider: name)
-        let attempted = UserDefaults.standard.object(forKey: key) as? Date
+        let attempted = refreshDefaults.object(forKey: key) as? Date
         var value = MonitorSnapshot(); NikkiData.subscription(provider, snapshot: &value)
         guard SubscriptionRefreshPolicy.due(now: now, updated: value.subscriptionUpdatedAt, attempted: attempted, interval: subscriptionRefreshInterval, manual: manual) else {
             if manual { subscriptionRefreshMessage = "刚刚已请求刷新，请稍候" }; return
         }
-        UserDefaults.standard.set(now, forKey: key)
         let token = generation
+        automaticRefreshInFlight = !manual
         subscriptionRefreshing = true; subscriptionRefreshMessage = "正在更新套餐…"
         subscriptionTask = Task {
+            guard generation == token, !Task.isCancelled, manual || subscriptionRefreshInterval > 0 else { return }
+            refreshDefaults.set(now, forKey: key)
             do {
                 _ = try await api.json(["providers", "proxies", name], method: "PUT")
                 guard generation == token, !Task.isCancelled else { return }
@@ -70,7 +108,7 @@ final class MonitorCoordinator: ObservableObject {
                 guard generation == token, !Task.isCancelled else { return }
                 subscriptionRefreshMessage = "套餐刷新失败，保留已有读数；下个周期再试"
             }
-            subscriptionRefreshing = false; subscriptionTask = nil
+            subscriptionRefreshing = false; subscriptionTask = nil; automaticRefreshInFlight = false
         }
     }
     private var timer: Task<Void,Never>?
@@ -80,6 +118,37 @@ final class MonitorCoordinator: ObservableObject {
     private var lastTraffic: Date?
     private var trafficScope = TrafficScope.load()
     private var proxySampler = DualTrafficSampler()
+    private var proxyTypes = [String: String]()
+    private var lightweight = false
+    private var resting = false
+    #if UNIFIED_DESK
+    func setActivity(lightweight: Bool, resting: Bool) {
+        let modeChanged = self.lightweight != lightweight
+        guard modeChanged || self.resting != resting else { return }
+        self.lightweight = lightweight
+        self.resting = resting
+        guard let api else { return }
+        if resting || modeChanged {
+            socket?.cancel(with: .goingAway, reason: nil)
+            stream?.cancel()
+            socket = nil
+            stream = nil
+            lastTraffic = nil
+            proxySampler = DualTrafficSampler()
+            snapshot.uploadBps = nil
+            snapshot.downloadBps = nil
+            snapshot.trafficComparison = nil
+            snapshot.speedHistory = []
+            snapshot.uploadSpeedHistory = []
+            snapshot.connectionCount = nil
+        }
+        if !resting {
+            if snapshot.isConnected, stream == nil { startTraffic(api, token: generation) }
+            refresh()
+        }
+        schedulePolling()
+    }
+    #endif
     func setTrafficScope(_ value: TrafficScope) {
         guard value != trafficScope else { return }
         trafficScope=value
@@ -113,6 +182,21 @@ final class MonitorCoordinator: ObservableObject {
         }
         return NikkiData.recentDelay(proxies[target.node])
     }
+    #if UNIFIED_DESK
+    private var pickerDelayID: UUID?
+
+    func nodePickerClosed() {
+        // An automatic card probe shares the same transport. Only cancel a manual picker probe.
+        if let pickerDelayID, pickerDelayID == delayRequestID {
+            if testingTarget == currentDelayTarget {
+                snapshot.latencyKind = snapshot.latencyMS == nil ? "等待测速" : "最近测速"
+            }
+            cancelDelay()
+        } else if !nodeTestMessage.isEmpty {
+            nodeTestMessage = ""
+        }
+    }
+    #endif
     private func cancelDelay() {
         delayTask?.cancel()
         delayTask = nil
@@ -140,7 +224,7 @@ final class MonitorCoordinator: ObservableObject {
         } else {
             snapshot.latencyKind = snapshot.latencyMS == nil ? "等待测速" : "最近测速"
         }
-        guard !switching, testingTarget == nil,
+        guard !resting, !switching, testingTarget == nil,
               lastDelayAttempt.map({ ContinuousClock.now - $0 >= .seconds(30) }) ?? true else { return }
         measure(target)
     }
@@ -153,6 +237,9 @@ final class MonitorCoordinator: ObservableObject {
         let requestID = UUID()
         let token = generation
         delayRequestID = requestID
+        #if UNIFIED_DESK
+        pickerDelayID = manual ? requestID : nil
+        #endif
         testingTarget = target
         if target == currentDelayTarget {
             lastDelayAttempt = .now
@@ -160,6 +247,9 @@ final class MonitorCoordinator: ObservableObject {
         }
         if manual { nodeTestMessage = "正在测速…" }
         delayTask = Task {
+            #if UNIFIED_DESK
+            guard generation == token, delayRequestID == requestID, !Task.isCancelled else { return }
+            #endif
             let delay = try? await api.measure(target)
             guard generation == token, delayRequestID == requestID, !Task.isCancelled else { return }
             delayTask = nil
@@ -182,30 +272,121 @@ final class MonitorCoordinator: ObservableObject {
     private var generation = UUID()
     var groups: [String] { proxies.keys.filter { proxies[$0]?["type"] as? String == "Selector" }.sorted() }
     var subscriptions: [String] { providers.keys.filter { providers[$0]?["subscriptionInfo"] != nil }.sorted() }
+    #if UNIFIED_DESK
+    @Published private(set) var needsAccess = false
+    @Published private(set) var restoreOnLaunch = false
+    private var startupChecked = false
+
+    private func loadStartupAccess() {
+        restoreOnLaunch = NikkiStartupAccess.enabled(source: source, endpoint: settings.endpoint, defaults: refreshDefaults)
+    }
+    func setRestoreOnLaunch(_ enabled: Bool) {
+        NikkiStartupAccess.set(enabled, source: source, endpoint: settings.endpoint, defaults: refreshDefaults)
+        loadStartupAccess()
+    }
+
+    private var accessContext: LAContext?
+    private var accessTask: Task<Void, Never>?
+    var readCredential: @Sendable (String, LAContext) throws -> String = {
+        try Vault.readForHost($0, context: $1)
+    }
+    func retryAccess() {
+        guard needsAccess && accessTask == nil else { return }
+        connect(interactive: true)
+    }
     func start() {
+        guard accessTask == nil, api == nil else { return }
+        loadStartupAccess()
+        let restore = !startupChecked && restoreOnLaunch
+        startupChecked = true
+        connect(interactive: restore)
+    }
+    #else
+    func start() { connect(interactive: false) }
+    #endif
+    private func connect(interactive: Bool, suppliedSecret: String? = nil) {
         stop()
+        #if UNIFIED_DESK
+        loadStartupAccess()
+        #endif
+        loadRefreshInterval()
         snapshot.trafficScope = trafficScope
         guard (try? ConnectionSettings.normalized(settings.endpoint)) != nil else {
             snapshot.connectionState = "请在设置中填写控制接口"; return
         }
-        api = makeAPI(settings)
+        if let makeAPI { activate(makeAPI(settings)); return }
+        #if UNIFIED_DESK
+        if let suppliedSecret, Vault.validSecret(suppliedSecret) {
+            activate(NikkiAPI(settings: settings, secret: suppliedSecret))
+            return
+        }
+        let context = LAContext()
+        context.interactionNotAllowed = !interactive
+        if interactive { context.localizedReason = "允许桌面工具箱读取已保存的 Nikki 连接密钥" }
+        accessContext = context
+        snapshot.connectionState = "正在检查 Nikki 连接授权"
+        let token = generation, endpoint = settings.endpoint, read = readCredential
+        accessTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let result = await Task.detached(priority: .userInitiated) {
+                Result { try read(endpoint, context) }
+            }.value
+            guard let self, !Task.isCancelled, token == self.generation else { return }
+            self.accessTask = nil
+            self.accessContext = nil
+            context.invalidate()
+            guard case .success(let secret) = result, Vault.validSecret(secret) else {
+                self.needsAccess = true
+                self.snapshot.isConnected = false
+                if interactive, case .failure(Vault.ReadFailure.denied) = result {
+                    self.setRestoreOnLaunch(false)
+                    self.snapshot.connectionState = "授权已取消或被拒绝，启动恢复已关闭。可手动重试。"
+                } else {
+                    self.snapshot.connectionState = "未获得 Nikki 密钥，请在设置中授权读取或填写新密钥"
+                }
+                return
+            }
+            self.activate(NikkiAPI(settings: self.settings, secret: secret))
+        }
+        #else
+        activate(NikkiAPI(settings: settings, secret: Vault.read(settings.endpoint)))
+        #endif
+    }
+    private func activate(_ connection: NikkiAPI) {
+        api = connection
         refresh()
+        schedulePolling()
+    }
+    private func schedulePolling() {
+        timer?.cancel()
         timer = Task { [weak self] in
             while !Task.isCancelled {
-                do { try await Task.sleep(nanoseconds: 5_000_000_000) } catch { return }
+                let seconds: UInt64 = self?.resting == true ? 60 :
+                    (self?.lightweight == true ? (self?.snapshot.isConnected == true ? 12 : 30) : 5)
+                do { try await Task.sleep(nanoseconds: seconds * 1_000_000_000) } catch { return }
                 guard let self else { return }
-                if let last = self.lastTraffic, Date().timeIntervalSince(last) > 8 {
+                if let last = self.lastTraffic, Date().timeIntervalSince(last) > (self.lightweight ? 10 : 8) {
                     self.socket?.cancel(with: .goingAway, reason: nil); self.stream?.cancel(); self.stream = nil; self.socket = nil
                     self.snapshot.uploadBps = nil; self.snapshot.downloadBps = nil
                     self.snapshot.trafficComparison = nil; snapshot.speedHistory = []; self.snapshot.uploadSpeedHistory = []; self.lastTraffic = nil
                 }
-                self.refresh()
+                self.refresh(checkSchedule: true)
             }
         }
     }
     func stop() {
+        #if UNIFIED_DESK
+        accessTask?.cancel()
+        accessTask = nil
+        accessContext?.invalidate()
+        accessContext = nil
+        needsAccess = false
+        #endif
+        automaticRefreshInFlight = false
         cancelDelay()
         delayReadings = [:]
+        proxyTypes.removeAll()
+        proxySampler = DualTrafficSampler()
         topLevelNodes = []
         currentDelayTarget = nil
         lastDelayAttempt = nil
@@ -218,10 +399,14 @@ final class MonitorCoordinator: ObservableObject {
         var new = new; new.endpoint = try ConnectionSettings.normalized(new.endpoint)
         if let dashboard { _ = try ConnectionProfiles.dashboardURL(dashboard) }
         if let secret { try Vault.save(secret, endpoint: new.endpoint) }
+        #if UNIFIED_DESK
+        if settings.endpoint != new.endpoint { setRestoreOnLaunch(false) }
+        #endif
         profiles.entries[source.rawValue] = new
         if let dashboard { profiles.dashboards[source.rawValue] = dashboard }
         profiles.save()
-        switching = false; actionMessage = ""; settings = new; new.save(); proxies = [:]; providers = [:]; snapshot = MonitorSnapshot(); start()
+        switching = false; actionMessage = ""; settings = new; new.save(); proxies = [:]; providers = [:]; snapshot = MonitorSnapshot()
+        connect(interactive: false, suppliedSecret: secret)
     }
     private func persistSelection() {
         settings.save(); profiles.entries[source.rawValue] = settings; profiles.save()
@@ -250,6 +435,14 @@ final class MonitorCoordinator: ObservableObject {
         NikkiData.subscription(chosen.flatMap { providers[$0] }, snapshot: &snapshot)
     }
     func refresh() {
+        #if UNIFIED_DESK
+        // Opening a card, restoring access and pressing refresh are read-only.
+        refresh(checkSchedule: false)
+        #else
+        refresh(checkSchedule: true)
+        #endif
+    }
+    private func refresh(checkSchedule: Bool) {
         guard polling == nil, !switching, let api else { return }
         let token = generation
         polling = Task {
@@ -259,17 +452,20 @@ final class MonitorCoordinator: ObservableObject {
                 guard let p = data["proxies"] as? [String:[String:Any]] else { throw URLError(.cannotParseResponse) }
                 snapshot.isConnected = true; snapshot.isRunning = true
                 snapshot.connectionState = "已连接 " + source.title; snapshot.sampledAt = Date()
-                if stream == nil { startTraffic(api, token: token) }
+                if !resting, stream == nil { startTraffic(api, token: token) }
                 let providerResponse = try? await api.json(["providers","proxies"])
                 guard generation == token, !Task.isCancelled else { return }
                 providers = providerResponse?["providers"] as? [String:[String:Any]] ?? [:]
                 topLevelNodes = Set(p.keys)
                 proxies = NikkiData.includingProviderNodes(p, providers: providers)
+                proxyTypes = proxies.compactMapValues { $0["type"] as? String }
                 applyProxies()
-                refreshSubscription(manual: false)
-                let connections = try? await api.json(["connections"])
-                guard generation == token, !Task.isCancelled else { return }
-                snapshot.connectionCount = ConnectionMetrics.count(connections)
+                if checkSchedule { refreshSubscription(manual: false) }
+                if !lightweight {
+                    let connections = try? await api.json(["connections"])
+                    guard generation == token, !Task.isCancelled else { return }
+                    snapshot.connectionCount = ConnectionMetrics.count(connections)
+                }
             } catch {
                 guard generation == token, !Task.isCancelled else { return }
                 cancelDelay()
@@ -287,23 +483,31 @@ final class MonitorCoordinator: ObservableObject {
     }
     private func startTraffic(_ api: NikkiAPI, token: UUID) {
         proxySampler = DualTrafficSampler()
-        guard let request = try? api.request(["connections"], query:[URLQueryItem(name:"interval",value:"1000")], websocket:true) else { return }
+        var cadence = TrafficCadence(lightweight: lightweight)
+        guard let request = try? api.request(["connections"], query:[URLQueryItem(name:"interval",value:String(cadence.intervalMS))], websocket:true) else { return }
         let socket = api.session.webSocketTask(with: request); socket.maximumMessageSize = 8_000_000; self.socket = socket; socket.resume(); lastTraffic = Date()
         stream = Task {
             do {
                 while !Task.isCancelled {
                     let message = try await socket.receive()
                     guard generation == token, !Task.isCancelled, self.socket === socket else { return }
+                    let time = ProcessInfo.processInfo.systemUptime
+                    guard cadence.accepts(time) else { continue }
                     let data: Data
                     switch message { case .data(let d): data = d; case .string(let s): data = Data(s.utf8); @unknown default: continue }
-                    guard let pair=proxySampler.sample(data,proxyTypes:proxies.compactMapValues{$0["type"] as? String}) else {
+                    guard let pair = proxySampler.sample(data, proxyTypes: proxyTypes, time: time, maximumGap: cadence.maximumGap) else {
+                        if lightweight { snapshot.connectionCount = nil }
                         snapshot.uploadBps=nil;snapshot.downloadBps=nil
                         snapshot.speedHistory=[];snapshot.uploadSpeedHistory=[];snapshot.trafficComparison=nil
                         continue
                     }
-                    snapshot.recordTrafficComparison(pair)
-                    snapshot.sampledAt=Date()
-                    lastTraffic = Date()
+                    let now = Date()
+                    var next = snapshot
+                    next.recordTrafficComparison(pair)
+                    if lightweight { next.connectionCount = proxySampler.connectionCount }
+                    next.sampledAt = now
+                    lastTraffic = now
+                    snapshot = next
                 }
             } catch {
                 guard generation == token, !Task.isCancelled, self.socket === socket else { return }

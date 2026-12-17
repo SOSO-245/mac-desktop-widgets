@@ -134,6 +134,13 @@ struct GeminiCache: Codable {
         return nil
     }
     var geminiDetail: String {
+        #if UNIFIED_DESK
+        if let hint = googleAccessHint {
+            return (gemini.balance == nil ? "" : "预付 " + geminiBalanceText + " · ") + hint
+        }
+        if googleRefreshing { return "正在同步 Google 用量" }
+        if errors["googleUsage"] != nil || errors["googleAuth"] != nil { return "Google 同步失败 · 查看设置" }
+        #endif
         guard gemini.grant != nil else { return gemini.balance == nil ? "点击导入余额" : geminiStamp }
         let prepay = "预付 " + geminiBalanceText
         if let l = gemini.activeLedger {
@@ -312,6 +319,9 @@ struct GeminiCache: Codable {
             cancelGoogleRefresh()
             googleConnection = nil
             defaults.removeObject(forKey: "googleMonitoringEnabled")
+            #if UNIFIED_DESK
+            defaults.removeObject(forKey: APIProvider.google.resumeKey)
+            #endif
             gemini.select(nil)
             errors["googleAuth"] = nil
             persistGemini()

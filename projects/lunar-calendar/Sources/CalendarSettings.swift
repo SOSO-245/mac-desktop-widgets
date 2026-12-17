@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import ServiceManagement
 
+#if !UNIFIED_DESK
 struct CalendarGeneralSettings:View {
     @ObservedObject var model:CalendarModel
     var body:some View {
@@ -47,6 +48,8 @@ struct CalendarDesktopSettings:View {
         }
     }
 }
+
+#endif
 
 struct CalendarMenuDefaults:View {
     @ObservedObject var model:CalendarModel
@@ -104,7 +107,11 @@ struct CalendarDataSettings:View {
                 }
             }
             HStack {ColorPicker("起始",selection:colorBinding(\.start),supportsOpacity:false);ColorPicker("结束",selection:colorBinding(\.end),supportsOpacity:false);ColorPicker("光晕",selection:colorBinding(\.glow),supportsOpacity:false)}
+            #if UNIFIED_DESK
+            Text("立即保存，并应用到日历窗口和桌面月历。").font(.caption).foregroundStyle(.secondary)
+            #else
             Text("立即保存，并用于日历窗口、菜单栏月历和系统桌面小组件。").font(.caption).foregroundStyle(.secondary)
+            #endif
             if !model.storageNote.isEmpty {Text(model.storageNote).font(.caption).foregroundStyle(.secondary)}
             Divider()
             CalendarWeatherSettings(weather:weather)

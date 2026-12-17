@@ -32,6 +32,25 @@ import Foundation
   for _ in 0..<40 {m.recordTrafficComparison(p)}
   check(m.trafficComparison?.count==30,"bounded 30 paired samples")
   check(m.trafficComparison!.allSatisfy{$0.value(proxy:false,upload:false)==1000 && $0.value(proxy:true,upload:false)==100},"pair order preserved")
+  #if UNIFIED_DESK
+  var light = TrafficCadence(lightweight: true), standard = TrafficCadence(lightweight: false)
+  check(light.intervalMS == 3000 && standard.intervalMS == 1000, "light and standard query intervals")
+  check((0...9).filter { light.accepts(Double($0)) } == [0,3,6,9], "ignore excess frames before decoding")
+  check((0...9).allSatisfy { standard.accepts(Double($0)) }, "standard rate")
+  check(light.accepts(11.91), "allow mild jitter")
+  var resumed = TrafficCadence(lightweight: true)
+  check(resumed.accepts(12), "new socket accepts immediate baseline")
+  var slow = DualTrafficSampler()
+  _ = slow.sample(data(0,0,0,0),proxyTypes:[:],time:1,maximumGap:light.maximumGap)
+  let late = slow.sample(data(600,1200,60,120),proxyTypes:[:],time:7,maximumGap:light.maximumGap)!
+  check(late.allDown == 200 && late.proxyDown == 20, "lost 3s frame still gives correct per-second rates")
+  let stale = slow.sample(data(900,1800,90,180),proxyTypes:[:],time:18,maximumGap:light.maximumGap)!
+  check(stale.allDown == nil && stale.proxyDown == nil, "expired data never gives a stale rate")
+  let short = slow.sample(data(1000,2000,100,200),proxyTypes:[:],time:24,maximumGap:standard.maximumGap)!
+  check(short.allDown == nil && short.proxyDown == nil, "standard gap stays at five seconds")
+  m.trafficScope = .proxyOnly
+  check(!m.trafficHint.contains("每秒"), "hosted hint describes samples without claiming every second")
+  #endif
   print("PASS \(count) paired rate and mode-switch checks")
  }
 }

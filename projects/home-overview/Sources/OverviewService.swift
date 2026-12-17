@@ -50,6 +50,9 @@ enum OverviewEntity {
 /// Reads only the state/history REST endpoints using HAClient's no-redirect session.
 final class OverviewClient: @unchecked Sendable {
     private let client = HAClient()
+    #if UNIFIED_DESK
+    func stop() { client.session.invalidateAndCancel() }
+    #endif
 
     /// Explicit diagnostic discovery only; this never selects or saves a sensor.
     func discoverAirQuality(settings: Settings, token: String) async -> [[String: String]] {

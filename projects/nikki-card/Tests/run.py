@@ -39,3 +39,7 @@ with tempfile.TemporaryDirectory(prefix='nikki-tests-') as tmp:
     threading.Thread(target=server.serve_forever,daemon=True).start()
     try:subprocess.run([str(binary),str(server.server_port)],check=True)
     finally:server.shutdown()
+
+if __name__ == "__main__":
+    subprocess.run(["python3", "-B", root / "Tests/test_hosted_startup.py"], check=True)
+    subprocess.run(["bash", root / "Tests/run-hosted-node-picker-tests.sh"], check=True)

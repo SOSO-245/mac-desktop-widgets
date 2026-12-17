@@ -6,10 +6,35 @@ import ToolboxKit
 private typealias CardAnimationTimeline = TimelineView
 #endif
 import AppKit
+#if UNIFIED_DESK
+import ImageIO
+#endif
 enum DuckSprite {
+ #if UNIFIED_DESK
+ // Presented at 24–38 points. Decode only the current skin, at most 128 pixels.
+ static let images = Sprites()
+ final class Sprites {
+  private let cache = NSCache<NSString, NSImage>()
+  init() { cache.countLimit = 4; cache.totalCostLimit = 256 * 1024 }
+  subscript(_ name: String) -> NSImage? {
+   if let cached = cache.object(forKey: name as NSString) { return cached }
+   guard let url = Bundle.main.url(forResource: name, withExtension: "png"),
+         let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+         let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: 128,
+            kCGImageSourceShouldCacheImmediately: true
+         ] as CFDictionary) else { return nil }
+   let image = NSImage(cgImage: thumbnail, size: .zero)
+   cache.setObject(image, forKey: name as NSString, cost: thumbnail.bytesPerRow * thumbnail.height)
+   return image
+  }
+ }
+ #else
  static let images:[String:NSImage] = Dictionary(uniqueKeysWithValues:["duck-ai","duck-spring","duck-summer","duck-winter","duck-rain","duck-snow","duck-skeleton","duck-swan","duck-birthday","duck-swan-birthday","duck-rain-wet","duck-basketball","duck-football","duck-swan-spring","duck-swan-summer","duck-swan-winter","duck-swan-rain","duck-swan-snow","duck-swan-skeleton"].compactMap { name in
   Bundle.main.url(forResource:name,withExtension:"png").flatMap{NSImage(contentsOf:$0)}.map{(name,$0)}
  })
+ #endif
  static func image(_ style:DuckWeather.Appearance)->NSImage? {
   let key = style == .rain ? "duck-rain-wet" : style == .snow ? "duck-winter" : [DuckWeather.Appearance.spring,.summer,.winter,.rain].contains(style) ? "duck-"+style.rawValue : "duck-ai"
   return images[key] ?? images["duck-ai"]
@@ -172,7 +197,13 @@ struct PowerWater:View {
  @State private var cleared:Date?=nil
  @State private var shockAt=Date.distantPast
  @State private var waterScreen=CGRect.zero
+ #if UNIFIED_DESK
+ @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+ @Environment(\.deskEconomy) private var economy
+ private var reduceMotion: Bool { systemReduceMotion || economy }
+ #else
  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+ #endif
  init(share:Double,controlOnLeft:Bool=false,character:String="duck",animated:Bool=false,interactive:Bool=false,weather:DuckWeather?=nil,timezone:String="Asia/Shanghai") {
   self.share=share;self.controlOnLeft=controlOnLeft;self.character=character;self.animated=animated;self.interactive=interactive;self.weather=weather;self.timezone=timezone
   var initial=DuckProgressMotion();initial.reset(to:share,at:ProcessInfo.processInfo.systemUptime)
@@ -212,11 +243,19 @@ struct PowerWater:View {
    if old != new,new.map({DuckWeather.snow.contains($0)}) == true {snowSince=Date()}
    if new.map({DuckWeather.storms.contains($0)}) == true {motion=DuckMotion()}
   }
+  #if UNIFIED_DESK
+  .onReceive(DeskSignals.shared.impacts) { point in
+   guard interactive, animated, !reduceMotion, DuckImpact.contains(point, in: waterScreen),
+         Date().timeIntervalSince(shockAt) > 1.2 else { return }
+   shockAt = Date()
+  }
+  #else
   .onReceive(DistributedNotificationCenter.default().publisher(for:Notification.Name("local.homeatlas.duck.impact.v1")).receive(on:RunLoop.main)) { notification in
    guard interactive,animated,!reduceMotion,let u=notification.userInfo,let x=u["x"] as? Double,let y=u["y"] as? Double,let stamp=u["time"] as? Double,
     x.isFinite,y.isFinite,stamp.isFinite,abs(Date().timeIntervalSince1970-stamp)<1,DuckImpact.contains(CGPoint(x:x,y:y),in:waterScreen),Date().timeIntervalSince(shockAt)>1.2 else{return}
    shockAt=Date()
   }
+  #endif
   .accessibilityElement(children:.ignore)
   .accessibilityLabel(style(Date()) == .football ? (character == "swan" ? "水面上的足球":"水面上的篮球"):(character == "swan" ? "充气白天鹅；点天鹅浮动，点水面游泳潜水":"小黄鸭；点鸭子浮动或清雪，点水面游泳潜水"))
   .accessibilityAction(named:Text(character == "swan" ? "轻点白天鹅":"轻点小鸭子")){if style(Date()) == .snow {snowSince=Date();cleared=Date()};if interactive {motion=DuckMotion(action:.bob,began:Date().timeIntervalSinceReferenceDate,from:share,target:share)}}
@@ -235,7 +274,13 @@ enum DuckImpact {
 
 enum DuckPointer {
  static let cursor:NSCursor = {
+  #if UNIFIED_DESK
+  guard let image = DuckSprite.images["duck-cursor"],
+        let bitmap = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return .pointingHand }
+  let pixels = NSBitmapImageRep(cgImage: bitmap)
+  #else
   guard let url=Bundle.main.url(forResource:"duck-cursor",withExtension:"png"),let bytes=try? Data(contentsOf:url),let image=NSImage(data:bytes),let pixels=NSBitmapImageRep(data:bytes) else{return .pointingHand}
+  #endif
   let side=32.0,w=pixels.pixelsWide,h=pixels.pixelsHigh
   var hotspot=NSPoint(x:side*0.30,y:side*0.15)
   // Find the first substantial alpha row; ignore isolated antialiasing pixels.
@@ -262,6 +307,15 @@ struct WaterFrameReporter:NSViewRepresentable {
  }
  func updateNSView(_ view:Reporter,context:Context) {view.report=report;view.pointing=pointing;view.lastImpact=lastImpact;view.window?.invalidateCursorRects(for:view);DispatchQueue.main.async{view.publish()}}
  final class Reporter:NSView {
+  #if UNIFIED_DESK
+  typealias WaterPublisher = DeskWaterPublisher
+  private let cardID = "local.homeatlas.HomeEnergy"
+  #else
+  #if canImport(ToolboxKit)
+  typealias WaterPublisher = CardWaterPublisher
+  #endif
+  private let cardID = "LiveDesktopCard"
+  #endif
   var report:((CGRect)->Void)?
   var pointing=true
   var lastImpact:Double=0
@@ -272,7 +326,7 @@ struct WaterFrameReporter:NSViewRepresentable {
   override func viewDidMoveToWindow() {
    super.viewDidMoveToWindow()
    #if canImport(ToolboxKit)
-   publisher.attach(window?.identifier?.rawValue == "LiveDesktopCard" ? window : nil)
+   publisher.attach(window?.identifier?.rawValue == cardID ? window : nil)
    #endif
    if let mouseMonitor {NSEvent.removeMonitor(mouseMonitor);self.mouseMonitor=nil}
    guard let window else{return}
@@ -305,7 +359,7 @@ struct WaterFrameReporter:NSViewRepresentable {
   override func mouseExited(with event:NSEvent) {if pointerOwned {NSCursor.arrow.set();pointerOwned=false}}
   override func resetCursorRects(){if pointing {addCursorRect(bounds,cursor:DuckPointer.cursor)}}
   #if canImport(ToolboxKit)
-  lazy var publisher = CardWaterPublisher(id: "local.homeatlas.HomeEnergy") { [weak self] in
+  lazy var publisher = WaterPublisher(id: "local.homeatlas.HomeEnergy") { [weak self] in
    guard let self, let rect = self.waterRect() else { return nil }
    self.report?(rect)
    return (rect, self.lastImpact)
@@ -314,7 +368,7 @@ struct WaterFrameReporter:NSViewRepresentable {
   override func hitTest(_ point:NSPoint)->NSView? {nil}
   override func layout(){super.layout();publish()}
   func waterRect() -> CGRect? {
-   guard let window,window.isVisible,window.identifier?.rawValue=="LiveDesktopCard",bounds.width>0,bounds.height>20 else{return nil}
+   guard let window,window.isVisible,window.identifier?.rawValue==cardID,bounds.width>0,bounds.height>20 else{return nil}
    let rect=window.convertToScreen(convert(bounds,to:nil))
    // Native screen coordinates have a bottom-left origin; only the lower water strip is wet.
    let water=CGRect(x:rect.minX,y:rect.minY,width:rect.width,height:15)
@@ -362,6 +416,12 @@ enum BirthdayBadgeSignal {
         let t=now.timeIntervalSince1970
         return p.active && p.generatedAt<=t+5 && t-p.generatedAt<26*3600 && p.validUntil>t && p.validUntil-p.generatedAt<=26*3600
     }
+    #if UNIFIED_DESK
+    @MainActor static func current(at now:Date)->Bool {
+        guard let end = DeskSignals.shared.birthdayUntil else { return false }
+        return (0...86_400).contains(end.timeIntervalSince(now)) && end > now
+    }
+    #else
     static func current(at now:Date)->Bool {
         if abs(now.timeIntervalSince(lastCheck))>15 {
             lastCheck=now
@@ -370,6 +430,7 @@ enum BirthdayBadgeSignal {
         }
         return isActive(cached,at:now)
     }
+    #endif
 }
 
 

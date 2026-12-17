@@ -50,6 +50,11 @@ struct MonitorSnapshot {
     var trafficScope: TrafficScope = .all
     var trafficLabel: String { client == .shadowrocket ? "隧道总流量" : trafficScope.title }
     var trafficHint: String {
+        #if UNIFIED_DESK
+        if trafficScope == .proxyOnly && client == .flclash {
+            return "按相邻采样的活动连接估算代理速率，排除直连和拒绝连接。短连接可能漏计，不能用于核对套餐账单。"
+        }
+        #endif
         if client == .shadowrocket { return "Shadowrocket 仅提供隧道总速率，暂不能拆分代理与直连。" }
         return trafficScope == .all
             ? "FlClash 核心处理的代理与直连流量；不含绕过核心的整机流量。"
@@ -199,6 +204,11 @@ enum FlClashPreferences {
 
 enum FlClashAuthorization {
     static func apply(to request: URLRequest, secret: String) throws -> URLRequest {
+        #if UNIFIED_DESK
+        guard !secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw URLError(.userAuthenticationRequired)
+        }
+        #endif
         guard let url = request.url, ["http", "ws"].contains(url.scheme ?? ""),
               url.host == "127.0.0.1", url.port == 9090,
               url.user == nil, url.password == nil,

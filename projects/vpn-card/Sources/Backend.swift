@@ -63,11 +63,16 @@ struct ProxyTrafficSampler {
                          time: TimeInterval = ProcessInfo.processInfo.systemUptime,
                          date: Date = Date()) -> TrafficSample? {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let raw = json["connections"],
-              raw is NSNull || raw is [[String: Any]] else { self = Self(); return nil }
-        let rows = raw as? [[String: Any]] ?? []
+              let raw = json["connections"], let rows = raw is NSNull ? [] : raw as? [[String: Any]]
+        else { self = Self(); return nil }
+        return sample(rows, proxyTypes: proxyTypes, time: time, date: date)
+    }
+
+    fileprivate mutating func sample(_ rows: [[String: Any]], proxyTypes: [String: String],
+                                     time: TimeInterval, date: Date, maximumGap: TimeInterval = 5) -> TrafficSample? {
         guard rows.count <= 100_000 else { self = Self(); return nil }
         var current: [String: Counter] = [:]
+        current.reserveCapacity(rows.count)
         var newStarts: [String: Date] = [:]
         for row in rows {
             guard let id = row["id"] as? String, !id.isEmpty, current[id] == nil,
@@ -76,11 +81,13 @@ struct ProxyTrafficSampler {
                 self = Self(); return nil
             }
             current[id] = Counter(up: up, down: down, chains: chains)
-            if let start = row["start"] as? String { newStarts[id] = Self.parseDate(start) }
+            if previousDate != nil, previous[id] == nil, let start = row["start"] as? String {
+                newStarts[id] = Self.parseDate(start)
+            }
         }
         defer { previous = current; previousTime = time; previousDate = date }
         guard let oldTime = previousTime, let oldDate = previousDate,
-              time.isFinite, time > oldTime, time - oldTime <= 5 else { return nil }
+              time.isFinite, time > oldTime, time - oldTime <= maximumGap else { return nil }
         var up = 0.0, down = 0.0
         for (id, now) in current {
             guard Self.isProxy(now.chains, types: proxyTypes) else { continue }
@@ -299,6 +306,27 @@ final class FlClashMonitor: ObservableObject {
     private var activeSubscription: ActiveSubscription?
     private var controllerEnabled = false
     private var controllerSecret = ""
+    private var lightweight = false
+    private var resting = false
+
+    #if UNIFIED_DESK
+    func setActivity(lightweight: Bool, resting: Bool) {
+        let modeChanged = self.lightweight != lightweight
+        guard modeChanged || self.resting != resting else { return }
+        self.lightweight = lightweight
+        self.resting = resting
+        guard running else { return }
+        if resting || modeChanged {
+            let connected = snapshot.isConnected
+            disconnectTraffic()
+            if resting { cancelAutomaticLatency() }
+            clearSpeeds()
+            snapshot.isConnected = connected
+            snapshot.connectionCount = nil
+        }
+        if !resting { refresh() }
+    }
+    #endif
     private var controllerIssue: String?
     private var lastTrafficAt: Date?
     private var socketStartedAt: Date?
@@ -329,7 +357,8 @@ final class FlClashMonitor: ObservableObject {
             var tick = 0
             while !Task.isCancelled {
                 guard let self else { return }
-                if tick % 2 == 0 { self.refresh() }
+                let interval = self.resting ? 60 : (self.lightweight ? (self.snapshot.isConnected ? 12 : 30) : 2)
+                if tick % interval == 0 { self.refresh() }
                 self.expireTrafficIfNeeded()
                 tick += 1
                 do { try await Task.sleep(nanoseconds: 1_000_000_000) }
@@ -366,7 +395,7 @@ final class FlClashMonitor: ObservableObject {
             updateConnectionState()
             return
         }
-        if trafficTask == nil { startTraffic() }
+        if !resting && trafficTask == nil { startTraffic() }
         guard refreshTask == nil else { return }
         let currentGeneration = generation
         let profileID = activeSubscription?.id
@@ -399,14 +428,21 @@ final class FlClashMonitor: ObservableObject {
                 self.controllerIssue = nil
                 // The two-second status poll must not overwrite a fresh probe
                 // (or a timeout) with the core's older history entry.
-                self.updateAutomaticLatency(selection: selection, configuration: config)
-                let connections = try? await self.readEndpoint("connections")
-                guard !Task.isCancelled, self.generation == currentGeneration, self.activeSubscription?.id == profileID else { return }
-                self.snapshot.connectionCount = ConnectionMetrics.count(connections)
+                if self.resting {
+                    self.snapshot.isConnected = true
+                } else {
+                    self.updateAutomaticLatency(selection: selection, configuration: config)
+                }
+                if !self.lightweight {
+                    let connections = try? await self.readEndpoint("connections")
+                    guard !Task.isCancelled, self.generation == currentGeneration, self.activeSubscription?.id == profileID else { return }
+                    self.snapshot.connectionCount = ConnectionMetrics.count(connections)
+                }
                 self.updateConnectionState()
             } catch {
                 guard !Task.isCancelled, self.generation == currentGeneration else { return }
                 self.snapshot.connectionCount = nil
+                if self.resting { self.snapshot.isConnected = false }
                 self.snapshot.nodeName = nil
                 self.snapshot.groupName = nil
                 self.controllerIssue = (error as? URLError)?.code == .userAuthenticationRequired
@@ -579,7 +615,8 @@ final class FlClashMonitor: ObservableObject {
     }
 
     private func startTraffic() {
-        let path = "connections?interval=1000"
+        var cadence = TrafficCadence(lightweight: lightweight)
+        let path = "connections?interval=\(cadence.intervalMS)"
         guard running, controllerEnabled, snapshot.isRunning, trafficTask == nil,
               let url = URL(string: "ws://127.0.0.1:9090/\(path)") else { return }
         proxySampler = DualTrafficSampler()
@@ -608,19 +645,26 @@ final class FlClashMonitor: ObservableObject {
                     let message = try await socket.receive()
                     guard !Task.isCancelled, self.generation == currentGeneration,
                           self.webSocket === socket else { return }
+                    let time = ProcessInfo.processInfo.systemUptime
+                    guard cadence.accepts(time) else { continue }
                     let data: Data
                     switch message {
                     case .data(let bytes): data = bytes
                     case .string(let text): data = Data(text.utf8)
                     @unknown default: continue
                     }
-                    guard let pair=self.proxySampler.sample(data,proxyTypes:self.proxyTypes) else {
+                    guard let pair = self.proxySampler.sample(data, proxyTypes: self.proxyTypes, time: time, maximumGap: cadence.maximumGap) else {
                         self.clearSpeeds();continue
                     }
-                    let now=Date();self.lastTrafficAt=now;self.snapshot.sampledAt=now
-                    self.snapshot.recordTrafficComparison(pair)
-                    self.snapshot.isConnected=true
-                    self.updateConnectionState()
+                    let now = Date()
+                    self.lastTrafficAt = now
+                    var next = self.snapshot
+                    next.sampledAt = now
+                    next.recordTrafficComparison(pair)
+                    if self.lightweight { next.connectionCount = self.proxySampler.connectionCount }
+                    next.isConnected = true
+                    next.connectionState = self.connectionState(connected: true)
+                    self.snapshot = next
                 }
             } catch {
                 guard !Task.isCancelled, self.generation == currentGeneration,
@@ -633,7 +677,7 @@ final class FlClashMonitor: ObservableObject {
 
     private func expireTrafficIfNeeded() {
         let reference = lastTrafficAt ?? socketStartedAt
-        if let reference, Date().timeIntervalSince(reference) > 5 {
+        if let reference, Date().timeIntervalSince(reference) > TrafficCadence(lightweight: lightweight).maximumGap {
             disconnectTraffic()
             clearSpeeds()
             updateConnectionState()
@@ -651,6 +695,7 @@ final class FlClashMonitor: ObservableObject {
     }
 
     private func clearSpeeds() {
+        if lightweight { snapshot.connectionCount = nil }
         snapshot.uploadBps = nil
         snapshot.downloadBps = nil
         snapshot.sampledAt = nil
@@ -669,31 +714,55 @@ final class FlClashMonitor: ObservableObject {
         snapshot.latencyMS = nil
     }
 
+    private func connectionState(connected: Bool) -> String {
+        if preferenceError { return "暂时无法读取 FlClash 配置" }
+        if !snapshot.isRunning { return "FlClash 未运行" }
+        if !controllerEnabled { return "等待开启 FlClash 本机接口" }
+        if let controllerIssue { return controllerIssue }
+        return connected ? "实时连接" : "本机接口连接中"
+    }
+
     private func updateConnectionState() {
-        if preferenceError { snapshot.connectionState = "暂时无法读取 FlClash 配置" }
-        else if !snapshot.isRunning { snapshot.connectionState = "FlClash 未运行" }
-        else if !controllerEnabled { snapshot.connectionState = "等待开启 FlClash 本机接口" }
-        else if let controllerIssue { snapshot.connectionState = controllerIssue }
-        else if snapshot.isConnected { snapshot.connectionState = "实时连接" }
-        else { snapshot.connectionState = "本机接口连接中" }
+        let state = connectionState(connected: snapshot.isConnected)
+        if snapshot.connectionState != state { snapshot.connectionState = state }
+    }
+}
+
+/// Keep the gate local to this WebSocket so a replacement stream always has a fresh baseline.
+struct TrafficCadence {
+    let lightweight: Bool
+    var intervalMS: Int { lightweight ? 3000 : 1000 }
+    var maximumGap: TimeInterval { lightweight ? 10 : 5 }
+    private var lastAccepted: TimeInterval?
+
+    init(lightweight: Bool) { self.lightweight = lightweight }
+
+    mutating func accepts(_ time: TimeInterval) -> Bool {
+        // Some controllers ignore interval. Drop early frames before UTF-8 conversion and JSON decoding.
+        if lightweight, let lastAccepted, time >= lastAccepted, time - lastAccepted < 2.7 { return false }
+        lastAccepted = time
+        return true
     }
 }
 
 /// Global counters include closed connections. Do not sum changing live totals.
 struct DualTrafficSampler {
+    private(set) var connectionCount: Int?
     private var proxySampler=ProxyTrafficSampler()
     private var previous:(time:Double,up:Double,down:Double)?
-    mutating func sample(_ data:Data,proxyTypes:[String:String],time:Double=ProcessInfo.processInfo.systemUptime,date:Date=Date())->TrafficPairPoint? {
+    mutating func sample(_ data:Data,proxyTypes:[String:String],time:Double=ProcessInfo.processInfo.systemUptime,date:Date=Date(),maximumGap:TimeInterval=5)->TrafficPairPoint? {
         guard let json=try? JSONSerialization.jsonObject(with:data) as? [String:Any],
-              let raw=json["connections"],raw is NSNull || raw is [[String:Any]],time.isFinite else {self=Self();return nil}
-        let proxy=proxySampler.sample(data,proxyTypes:proxyTypes,time:time,date:date)
+              let raw = json["connections"], let rows = raw is NSNull ? [] : raw as? [[String: Any]],
+              time.isFinite else {self=Self();return nil}
+        connectionCount = rows.count
+        let proxy=proxySampler.sample(rows,proxyTypes:proxyTypes,time:time,date:date,maximumGap:maximumGap)
         func number(_ key:String)->Double? {
             guard let n=json[key] as? NSNumber,CFGetTypeID(n) != CFBooleanGetTypeID(),n.doubleValue.isFinite,n.doubleValue>=0 else{return nil}
             return n.doubleValue
         }
         var up:Double?,down:Double?
         if let u=number("uploadTotal"),let d=number("downloadTotal") {
-            if let old=previous,time>old.time,time-old.time<=5,u>=old.up,d>=old.down {
+            if let old=previous,time>old.time,time-old.time<=maximumGap,u>=old.up,d>=old.down {
                 let a=(u-old.up)/(time-old.time),b=(d-old.down)/(time-old.time)
                 if a.isFinite,b.isFinite {up=a;down=b}
             }

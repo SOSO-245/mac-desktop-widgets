@@ -24,7 +24,12 @@ struct MonitorSnapshot: Codable {
     }
     var trafficLabel: String { trafficScope.title }
     var trafficHint: String {
-        trafficScope == .all ? "Nikki 核心处理的代理与直连流量，不包含绕过核心的流量。"
+        #if UNIFIED_DESK
+        if trafficScope == .proxyOnly {
+            return "按相邻采样的活动连接估算代理速率，排除直连和拒绝连接。短连接可能漏计，不能用于核对套餐账单。"
+        }
+        #endif
+        return trafficScope == .all ? "Nikki 核心处理的代理与直连流量，不包含绕过核心的流量。"
             : "按每秒活动连接采样，排除直连与拒绝连接；短连接可能漏计，为近似速率，不是套餐计费用量。"
     }
 

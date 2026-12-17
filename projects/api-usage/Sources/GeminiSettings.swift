@@ -17,6 +17,17 @@ struct GeminiSettings: View {
                     Spacer()
                     Link("打开 AI Studio 账单 ↗", destination: URL(string: "https://aistudio.google.com/billing")!)
                 }
+                #if UNIFIED_DESK
+                if let hint = store.googleAccessHint {
+                    HStack {
+                        Text("Google 监测 · " + hint).foregroundStyle(.orange)
+                        if store.access[.google]?.retry == true {
+                            Button("读取已有授权并同步") { store.reauthorize(.google) }
+                                .disabled(store.checkingAccess || store.googleAuthorizing)
+                        }
+                    }
+                }
+                #endif
                 GoogleEstimateEditor(store:store)
                 if store.gemini.project == nil {
                     DisclosureGroup("单独录入或清除一笔余额") {

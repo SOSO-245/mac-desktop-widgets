@@ -12,7 +12,24 @@ struct UsageBars: View {
     private var hourly: Bool { range == "24h" }
     private var record: Record<[UsagePoint]>? { hourly ? store.snapshot.hourly : store.snapshot.weekly }
     private var openError: Bool { store.errors[hourly ? "history24" : "history7"] != nil || store.errors["openai"] != nil }
-    private var googleError: Bool { store.errors["googleUsage"] != nil || store.errors["googleAuth"] != nil }
+    private var googleError: Bool {
+        #if UNIFIED_DESK
+        if store.googleAccessHint != nil { return true }
+        #endif
+        return store.errors["googleUsage"] != nil || store.errors["googleAuth"] != nil
+    }
+
+    private var googleEmptyText: String {
+        #if UNIFIED_DESK
+        if let hint = store.googleAccessHint { return hint }
+        if store.googleRefreshing { return "同步中" }
+        if googleError { return "同步失败" }
+        if let trend = store.gemini.trend, store.googleConnection != nil {
+            return Date().timeIntervalSince(trend.date) > 900 ? "待同步" : "暂无数据"
+        }
+        #endif
+        return "—"
+    }
 
     // Keep the selected hourly chart intact. Only offer a separately labelled
     // weekly total when no hourly sample (including a reported zero) exists.
@@ -53,7 +70,7 @@ struct UsageBars: View {
                 if !narrow { Text("Token 消耗").fontWeight(.medium) }
                 legend("OpenAI", openBar, total: window.openTotal, warning: openError, date: record?.date)
                 legend("Gemini", geminiBar, total: window.geminiTotal, warning: googleError || google?.value.note != nil,
-                       date: google?.date, empty: googleError ? "同步失败" : "—", weekHint: weekHint)
+                       date: google?.date, empty: googleEmptyText, weekHint: weekHint)
                 Spacer(minLength: 0)
                 Button { range = hourly ? "7d" : "24h" } label: {
                     HStack(spacing: 3) {

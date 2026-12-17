@@ -1,6 +1,6 @@
-# API 用量卡片 1.5.5
+# API 用量卡片
 
-[Mac 1.5.5 下载](https://github.com/SOSO-245/mac-desktop-widgets/releases/download/v2026.12.17-r1/api-usage-macos.zip) · [本次变更](../../CHANGELOG.md)
+[桌面工具箱统一版](../../README.md) · [构建与测试](../../docs/BUILD.md) · [变更记录](../../CHANGELOG.md)
 
 在 Mac 桌面查看 OpenAI 本期费用、Gemini 赠金与预付余额、DeepSeek 余额和硅基流动账单。底部用紫色和橙色并列展示 OpenAI 与 Gemini 的 Token 用量。每个平台都可以单独配置。
 
@@ -11,13 +11,13 @@
 
 上图均为模拟数据。**Google Cloud Monitoring 提供项目用量。卡片根据用量和你确认的起始余额估算剩余金额。** 结算以 AI Studio 账单为准。卡片不会发起付费模型调用或拦截 API 请求。
 
-当前小时图没有 Gemini 采样、近 7 天有记录时，点击 Gemini 旁的「7天」可查看周统计。统计按 UTC 对齐，缺失与明确上报 0 分开显示。软件内更新沿用独立签名，清单未同步期间请手动安装。
+当前小时图没有 Gemini 采样、近 7 天有记录时，点击 Gemini 旁的「7天」可查看周统计。统计按 UTC 对齐，缺失与明确上报 0 分开显示。
 
-## 安装
+## 在统一版中使用
 
-适用于 Apple 芯片 Mac 和 macOS 14 及以上版本。[下载 1.5.5](https://github.com/SOSO-245/mac-desktop-widgets/releases/download/v2026.12.17-r1/api-usage-macos.zip)，退出旧版后解压并替换应用。首次启动见[仓库安装指南](../../README.md#安装)。应用采用本地签名，未经 Apple 公证。
+在桌面排列中启用 API 用量，然后进入「AI 与 API 用量」。首次迁移请重新连接所需服务。公开统一版使用单独的钥匙串服务及本机缓存目录，按服务选择是否在启动时恢复授权。
 
-右键菜单栏图标选择「设置与 API 连接…」，也可以直接点击桌面上的 Gemini 金额。桌面卡片随应用运行，退出后停止刷新。
+硅基流动需先在「登录与账单」中登录并保存。本月账单和余额分别保留，登录失效请重新登录。仅在当前月份、未筛选产品且金额稳定时同步本月账单。缺少结果时保留旧记录并显示状态。
 
 ## 首次连接 Google
 
@@ -43,9 +43,9 @@
 - 在 AI Studio 网页生成内容时，请结合[当前会话的付费密钥选择](https://ai.google.dev/gemini-api/docs/billing#is-AI-Studio-free)和[项目用量页](https://aistudio.google.com/usage)判断是否计入项目。对话页显示的上下文 Token 不能直接当作账单。
 - 日元赠金剩余不超过 JP¥1,000、赠金用尽或预付开始减少时有提示。监测和结算都可能延迟，提醒不能阻止扣费。
 
-## 可选的本机日元导入
+## 本机金额校准
 
-[导入官网余额.py](导入官网余额.py) 只将两笔已经核实的日元金额与时间写到本机。运行 `python3 导入官网余额.py --help` 查看参数。脚本无需登录，也不读取网页或凭据。卡片启动、手动刷新及运行期间每分钟检查一次文件，仅接受更新且完整的记录。导入后会从该时点重新估算。
+统一版请在设置里填写已核实的余额。独立版的导入脚本仅对应旧目录。
 
 ## 其他平台
 
@@ -57,15 +57,7 @@
 
 ## 数据与构建
 
-应用不会发起付费模型调用，也不会读取 ChatGPT 或 Codex 的订阅和会话。凭据保存在本机钥匙串，费用、余额和用量缓存留在本机。详情见[数据与权限](../../docs/PRIVACY.md)。
-
-在本目录运行 `python3 test.py` 执行隔离测试，运行 `python3 build.py` 构建应用与 ZIP。估算逻辑见 [GeminiEstimate.swift](Sources/GeminiEstimate.swift)，余额和缓存见 [GeminiStore.swift](Sources/GeminiStore.swift)，用量读取见 [GoogleMonitoring.swift](Sources/GoogleMonitoring.swift)，双色图见 [UsageBars.swift](Sources/UsageBars.swift)。
-
-设计参考 [CodexBar](https://github.com/steipete/CodexBar/blob/main/docs/openai.md) 的数据分层和 [OpenUsage](https://github.com/janekbaraniewski/openusage) 的余额能力边界。硅基流动接口变更见[官方更新记录](https://docs.siliconflow.cn/docs/release-notes/overview)。
-
----
-
-以下为历史版本记录。当前功能与配置请以上方 1.5.5 说明为准。
+详见[数据与权限](../../docs/PRIVACY.md)与[构建说明](../../docs/BUILD.md)。以下为已停更独立版的历史记录。
 
 ## 1.0.0 交付状态（2026-10-30）
 - 已生成 Apple Silicon / macOS 14+ 应用和 ZIP；本机启动、设置窗口和中/大号切换已验证。

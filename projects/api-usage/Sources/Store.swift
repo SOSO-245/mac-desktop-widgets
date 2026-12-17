@@ -1,9 +1,16 @@
 import AppKit
 import SwiftUI
 import Security
+#if UNIFIED_DESK
+import LocalAuthentication
+#endif
 
 struct Vault {
+    #if UNIFIED_DESK
+    static let service = "local.homeatlas.DesktopSuite.APIUsage"
+    #else
     static let service = "local.homeatlas.APIUsage"
+    #endif
     static func query(_ account: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
     }
@@ -16,6 +23,35 @@ struct Vault {
         guard s == errSecSuccess, let d = data as? Data, let key = String(data: d, encoding: .utf8) else { throw APIProblem(message: "钥匙串未允许读取，请在系统提示中允许") }
         return key
     }
+    #if UNIFIED_DESK
+    /// Automatic reads never fall through to an interactive login-keychain data query.
+    /// SecItem.h warns that legacy items can still ask for UI despite a no-UI flag.
+    static func hostedRead(_ account: String, interactive: Bool) -> ConnectionRead {
+        var q = query(account)
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        let context = LAContext()
+        context.interactionNotAllowed = !interactive
+        q[kSecUseAuthenticationContext as String] = context
+        if !interactive { q[kSecUseDataProtectionKeychain as String] = true }
+        q[kSecReturnData as String] = true
+        var value: CFTypeRef?
+        let result = SecItemCopyMatching(q as CFDictionary, &value)
+        if result == errSecSuccess {
+            guard let data = value as? Data, let key = String(data: data, encoding: .utf8), !key.isEmpty
+                else { return .state(.invalid) }
+            return .data(key)
+        }
+        guard !interactive, result == errSecItemNotFound || result == errSecMissingEntitlement else {
+            return .failure(result, interactive: interactive)
+        }
+        // Ask only for a match, never for a secret or even an attribute dictionary.
+        q[kSecUseDataProtectionKeychain as String] = nil
+        q[kSecReturnData as String] = nil
+        let found = SecItemCopyMatching(q as CFDictionary, nil)
+        return found == errSecSuccess ? .state(.locked) : .failure(found, interactive: false)
+    }
+    #endif
+
     static func save(_ key: String, account: String) throws {
         let q = query(account)
         let value = [kSecValueData as String: Data(key.utf8)]
@@ -42,7 +78,14 @@ struct Vault {
     @Published var googleRefreshing = false
     @Published var googleAuthorizing = false
     @Published var focusGemini = false
-    var googleConnection: GoogleConnection?
+    var googleConnection: GoogleConnection? {
+        didSet {
+            #if UNIFIED_DESK
+            if hostedActive { access[.google] = googleConnection == nil ? .missing : .ready }
+            resetGoogleTimer()
+            #endif
+        }
+    }
     var googleAuthorizationTask: Task<Void, Never>?
     var googleUsageTask: Task<Void, Never>?
     var lastGoogleAttempt: Date?
@@ -53,16 +96,42 @@ struct Vault {
     private var keys: [String: String] = [:]
     private var generation = 0
     private var timer: Timer?
+    #if !UNIFIED_DESK
     private var studioImportTimer: Timer?
+    #endif
     private var googleTimer: Timer?
+    #if UNIFIED_DESK
+    private let studioWatcher = StudioImportWatcher()
+    private var hostedActive = false
+    static let siliconLoginKey = "hostedSiliconRequiresLogin"
+    @Published private(set) var siliconNeedsLogin = false
+    @Published private(set) var access: [APIProvider: ConnectionAccess] = [:]
+    @Published private(set) var checkingAccess = false
+    private var accessTask: Task<Void, Never>?
+    private var refreshTask: Task<Void, Never>?
+    private var lastCache: Data?
+    private var activeClient: APIClient?
+    private var client: APIClient {
+        if let activeClient { return activeClient }
+        let current = APIClient()
+        activeClient = current
+        return current
+    }
+    #else
     private let client = APIClient()
+    #endif
     private let cache: URL
     @Published var creditSchedule=CreditSchedule()
     let preview: Bool
     init(preview: Bool = false, dataFolder: URL? = nil, defaults: UserDefaults = .standard) {
         self.preview = preview
         self.defaults = defaults
-        let folder = dataFolder ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("APIUsageCard")
+        #if UNIFIED_DESK
+        let folderName = "DesktopSuite/APIUsageCard"
+        #else
+        let folderName = "APIUsageCard"
+        #endif
+        let folder = dataFolder ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent(folderName)
         cache = folder.appendingPathComponent("cache.json")
         if preview {
             creditSchedule=CreditSchedule();creditSchedule.startDay=7;creditSchedule.regularUSD="100"
@@ -85,12 +154,25 @@ struct Vault {
             return
         }
         if let data=defaults.data(forKey:"openaiCreditSchedule"),let saved=try? JSONDecoder().decode(CreditSchedule.self,from:data),saved.valid {creditSchedule=saved}
-        if let d = try? Data(contentsOf: cache), let s = try? JSONDecoder().decode(Snapshot.self, from: d) { snapshot = s }
+        if let d = try? Data(contentsOf: cache), let s = try? JSONDecoder().decode(Snapshot.self, from: d) {
+            snapshot = s
+            #if UNIFIED_DESK
+            lastCache = try? stableEncoding(s)
+            #endif
+        }
         if let d = try? Data(contentsOf: geminiCacheURL), let saved = try? JSONDecoder().decode(GeminiCache.self, from: d) { gemini = saved }
         expireMonth()
     }
     func start() {
         guard !preview else { return }
+        #if UNIFIED_DESK
+        guard !hostedActive else { return }
+        hostedActive = true
+        studioWatcher.start(folder: cache.deletingLastPathComponent()) { [weak self] in
+            guard let self, self.hostedActive else { return }
+            self.checkStudioImport()
+        }
+        #else
         // Only this application's own explicitly saved connections are read.
         for p in ["openai", "deepseek"] {
             do { keys[p] = try Vault.read(p) }
@@ -98,33 +180,252 @@ struct Vault {
         }
         hasOpenAI = keys["openai"] != nil; hasDeepSeek = keys["deepseek"] != nil
         loadGoogleConnection()
+        #endif
         checkStudioImport()
+        #if !UNIFIED_DESK
         studioImportTimer?.invalidate()
         studioImportTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.checkStudioImport() }
         }
-        googleTimer?.invalidate()
-        googleTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats:true) { [weak self] _ in
-            Task { @MainActor in self?.refreshGoogle(force:false) }
-        }
+        resetGoogleTimer()
+        #endif
         SiliconWebLogin.shared.onReading = { [weak self] reading in
             guard let self else { return }
-            let record = Record(value: reading.value, date: Date(), period: reading.period)
-            if reading.kind == "balance" { self.snapshot.siliconBalance = record }
-            else { self.snapshot.siliconMonthly = record }
+            self.snapshot.recordSilicon(reading)
             self.persist(); self.onChange?()
         }
         SiliconWebLogin.shared.onForget = { [weak self] in
             self?.snapshot.siliconBalance = nil; self?.snapshot.siliconMonthly = nil
+            self?.snapshot.siliconOtherMonth = nil
             self?.persist(); self?.onChange?()
         }
-        schedule(); Task { await refresh() }
+        schedule()
+        #if UNIFIED_DESK
+        let silicon = SiliconWebLogin.shared
+        siliconNeedsLogin = defaults.bool(forKey: Self.siliconLoginKey)
+        if siliconNeedsLogin { silicon.requireLogin() }
+        silicon.onLoginRequired = { [weak self] in
+            guard let self, self.hostedActive else { return }
+            self.siliconNeedsLogin = true
+            self.defaults.set(true, forKey: Self.siliconLoginKey)
+            self.onChange?()
+            if !self.checkingAccess && CommandLine.arguments.contains("--report-ready") {
+                print("silicon-web loginRequired")
+                fflush(stdout)
+            }
+        }
+        silicon.accessChanged = { [weak self] value in
+            guard let self, self.hostedActive else { return }
+            // Only explicit save/forget actions can retire the stale session.
+            if value == .ready || value == .missing {
+                self.siliconNeedsLogin = false
+                self.defaults.removeObject(forKey: Self.siliconLoginKey)
+            }
+            self.setAccess(value, for: .silicon)
+            self.onChange?()
+        }
+        readConnections()
+        #else
+        requestRefresh()
+        #endif
+    }
+    #if UNIFIED_DESK
+    var hasRecoverableGoogleCache: Bool {
+        defaults.object(forKey: "googleMonitoringEnabled") == nil && gemini.connectionID != nil
+            && gemini.project.map(GoogleMonitoring.validProject) == true
+    }
+    func shouldRestore(_ provider: APIProvider) -> Bool {
+        guard !preview, defaults.bool(forKey: provider.resumeKey) else { return false }
+        if provider == .silicon && siliconNeedsLogin { return false }
+        return provider != .google || defaults.bool(forKey: "googleMonitoringEnabled")
+    }
+
+    private func setAccess(_ state: ConnectionAccess, for provider: APIProvider) {
+        access[provider] = state
+        if state != .ready && state != .paused && defaults.bool(forKey: provider.resumeKey) {
+            defaults.removeObject(forKey: provider.resumeKey)
+        }
+    }
+
+    var accessReport: [String] {
+        let states = APIProvider.allCases.map { provider in
+            provider.rawValue + "-access " + String(describing: access[provider] ?? .missing)
+        }
+        return siliconNeedsLogin ? states + ["silicon-web loginRequired"] : states
+    }
+
+    var googleAccessHint: String? {
+        guard !preview, googleConnection == nil else { return nil }
+        switch access[.google] {
+        case .checking: return "检查授权中"
+        case .locked: return "需授权"
+        case .denied: return "授权未完成"
+        case .unavailable: return "钥匙串不可用"
+        case .invalid: return "请重新连接"
+        case .missing where defaults.bool(forKey: "googleMonitoringEnabled"): return "未找到授权"
+        default: return nil
+        }
+    }
+
+    func reauthorize(_ provider: APIProvider) {
+        guard access[provider]?.retry == true, !googleAuthorizing, provider == .google || !refreshing else { return }
+        readConnections(requested: provider)
+    }
+
+    private func readConnections(requested: APIProvider? = nil) {
+        guard hostedActive, !preview, !checkingAccess else { return }
+        checkingAccess = true
+        let selected = requested.map { [$0] } ?? APIProvider.allCases
+        for provider in selected { access[provider] = .checking }
+        accessTask = Task { [weak self] in
+            for provider in selected {
+                guard !Task.isCancelled else { return }
+                if provider == .silicon, self?.siliconNeedsLogin == true {
+                    self?.setAccess(.paused, for: provider)
+                    continue
+                }
+                if provider == .google && self?.defaults.bool(forKey: "googleMonitoringEnabled") != true {
+                    if self?.hasRecoverableGoogleCache != true {
+                        self?.setAccess(.missing, for: .google)
+                        continue
+                    }
+                    // A bound cache is only evidence for offering a manual recovery.
+                    if requested != .google {
+                        self?.setAccess(.locked, for: .google)
+                        continue
+                    }
+                }
+                let account = provider.account
+                // A manual retry is scoped to one provider. At launch only a locked
+                // item with explicit permission may trigger one interactive read.
+                var result = await Task.detached(priority: requested == nil ? .utility : .userInitiated) {
+                    Vault.hostedRead(account, interactive: requested != nil)
+                }.value
+                guard !Task.isCancelled, let self, self.hostedActive else { return }
+                guard self.access[provider] == .checking else { continue }
+                if requested == nil, case .state(.locked) = result, self.shouldRestore(provider) {
+                    result = await Task.detached(priority: .userInitiated) {
+                        Vault.hostedRead(account, interactive: true)
+                    }.value
+                    guard !Task.isCancelled, self.hostedActive else { return }
+                    guard self.access[provider] == .checking else { continue }
+                    if !self.shouldRestore(provider) { result = .state(.locked) }
+                }
+                switch result {
+                case .state(let state):
+                    self.setAccess(state, for: provider)
+                case .data(let value):
+                    let valid = await self.restoreConnection(provider, value: value)
+                    guard !Task.isCancelled, self.hostedActive else { return }
+                    if provider == .silicon && self.access[.silicon] != .checking { continue }
+                    self.setAccess(valid ? .ready : .invalid, for: provider)
+                }
+            }
+            guard let self, self.hostedActive, !Task.isCancelled else { return }
+            if requested == nil && CommandLine.arguments.contains("--report-ready") {
+                // Only fixed state codes. Do not report keys, projects, balances or URLs.
+                for state in self.accessReport { print(state) }
+                fflush(stdout)
+            }
+            self.accessTask = nil
+            self.checkingAccess = false
+            self.onChange?()
+            if requested == .google {
+                // Google has a dedicated task. A busy or throttled OpenAI request
+                // must not block a retry or start an unrelated account refresh.
+                if self.access[.google] == .ready { self.refreshGoogle(force: true) }
+            } else if requested == nil || requested.flatMap({ self.access[$0] }) == .ready {
+                self.requestRefresh()
+            }
+        }
+    }
+
+    private func restoreConnection(_ provider: APIProvider, value: String) async -> Bool {
+        switch provider {
+        case .openai, .deepseek:
+            guard !value.isEmpty, !value.contains(where: { $0.isWhitespace }) else { return false }
+            keys[provider.rawValue] = value
+            hasOpenAI = keys["openai"] != nil
+            hasDeepSeek = keys["deepseek"] != nil
+            errors[provider.rawValue] = nil
+        case .google:
+            guard let connection = try? JSONDecoder().decode(GoogleConnection.self, from: Data(value.utf8)),
+                  GoogleMonitoring.validProject(connection.project),
+                  connection.service != nil || connection.credential != nil else { return false }
+            if hasRecoverableGoogleCache {
+                guard gemini.connectionID == connection.id, gemini.project == connection.project else { return false }
+                defaults.set(true, forKey: "googleMonitoringEnabled")
+            }
+            googleConnection = connection
+            gemini.select(connection)
+            errors["googleAuth"] = nil
+        case .silicon:
+            let restored = await SiliconWebLogin.shared.restoreHosted(value)
+            // A decoded, expired browser session is still a successful keychain read.
+            return restored || siliconNeedsLogin
+        }
+        return true
+    }
+
+    func stopHosted() {
+        guard hostedActive else { return }
+        hostedActive = false
+        accessTask?.cancel()
+        accessTask = nil
+        checkingAccess = false
+        generation += 1
+        onChange = nil
+        timer?.invalidate(); timer = nil
+        studioWatcher.stop()
+        googleTimer?.invalidate(); googleTimer = nil
+        refreshTask?.cancel(); refreshTask = nil
+        googleAuthorizationTask?.cancel(); googleAuthorizationTask = nil
+        googleUsageTask?.cancel(); googleUsageTask = nil
+        googleConnection = nil
+        activeClient?.session.invalidateAndCancel()
+        activeClient = nil
+        keys.removeAll()
+        SiliconWebLogin.shared.stopHosted()
+    }
+
+    private func stableEncoding(_ value: Snapshot) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return try encoder.encode(value)
+    }
+    #endif
+
+    private func resetGoogleTimer() {
+        googleTimer?.invalidate()
+        googleTimer = nil
+        #if UNIFIED_DESK
+        guard hostedActive, googleConnection != nil else { return }
+        #endif
+        googleTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refreshGoogle(force: false) }
+        }
+    }
+
+    func requestRefresh(manual: Bool = false) {
+        #if UNIFIED_DESK
+        guard hostedActive, !preview, !checkingAccess, refreshTask == nil else { return }
+        refreshTask = Task { [weak self] in
+            guard let self, self.hostedActive, !Task.isCancelled else { return }
+            defer { self.refreshTask = nil }
+            await self.refresh(manual: manual)
+        }
+        #else
+        Task { await refresh(manual: manual) }
+        #endif
     }
     func schedule() {
+        #if UNIFIED_DESK
+        guard hostedActive else { return }
+        #endif
         timer?.invalidate()
         let minutes = defaults.integer(forKey: "interval")
         timer = Timer.scheduledTimer(withTimeInterval: Double([1,5,15,30].contains(minutes) ? minutes : 5) * 60, repeats: true) { [weak self] _ in
-            Task { @MainActor in await self?.refresh() }
+            Task { @MainActor in self?.requestRefresh() }
         }
     }
     func expireMonth() {
@@ -141,27 +442,38 @@ struct Vault {
         do {
             try Vault.save(value, account: provider)
             generation += 1; keys[provider] = value
+            #if UNIFIED_DESK
+            if let id = APIProvider(rawValue: provider) { access[id] = .ready }
+            #endif
             if provider == "openai" {
                 hasOpenAI = true; snapshot.costs = nil; snapshot.costHistory = nil; snapshot.usage = nil; snapshot.hourly = nil; snapshot.weekly = nil
                 defaults.set(project.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "project")
                 errors["costs"] = nil; errors["usage"] = nil; errors["history24"] = nil; errors["history7"] = nil
             } else { hasDeepSeek = true; snapshot.balances = nil; snapshot.available = nil }
             errors[provider] = nil; message = "连接已保存，正在读取 API 数据"; persist()
-            Task { await refresh() }
+            requestRefresh()
         } catch { message = error.localizedDescription }
     }
     func remove(_ p: String) {
         guard !refreshing else { return }
         do {
             try Vault.delete(p); keys[p] = nil; generation += 1; errors[p] = nil
+            #if UNIFIED_DESK
+            if let id = APIProvider(rawValue: p) { setAccess(.missing, for: id) }
+            #endif
             if p == "openai" { hasOpenAI = false; snapshot.costs = nil; snapshot.costHistory = nil; snapshot.usage = nil; snapshot.hourly = nil; snapshot.weekly = nil; errors["costs"] = nil; errors["usage"] = nil; errors["history24"] = nil; errors["history7"] = nil; defaults.removeObject(forKey: "project") }
             else { hasDeepSeek = false; snapshot.balances = nil; snapshot.available = nil }
             persist(); onChange?(); message = "连接和缓存已移除"
         } catch { message = error.localizedDescription }
     }
     func refresh(manual: Bool = false) async {
-        guard !refreshing, !preview else { return }
+        guard !refreshing, !preview, !Task.isCancelled else { return }
+        #if UNIFIED_DESK
+        guard hostedActive else { return }
+        if manual { checkStudioImport() }
+        #else
         checkStudioImport()
+        #endif
         if manual || lastGoogleAttempt == nil { refreshGoogle(force: manual) }
         SiliconWebLogin.shared.syncCurrentBill(force: manual)
         refreshing = true; defer { refreshing = false; onChange?() }
@@ -171,29 +483,45 @@ struct Vault {
             do {
                 let c = try await client.costReport(key: key, month: month, project: project)
                 if revision == generation { snapshot.costs = Record(value: c.totals, date: Date(), period: month.id); snapshot.costHistory = Record(value: c.points, date: Date(), period: month.id); errors["costs"] = nil }
-            } catch { errors["costs"] = safe(error) }
+            } catch {
+                guard !Task.isCancelled, revision == generation else { return }
+                errors["costs"] = safe(error)
+            }
             do {
+                guard !Task.isCancelled, generation == revision else { return }
                 let u = try await client.usage(key: key, month: month, project: project)
                 if revision == generation { snapshot.usage = Record(value: u, date: Date(), period: month.id); errors["usage"] = nil }
-            } catch { errors["usage"] = safe(error) }
+            } catch {
+                guard !Task.isCancelled, revision == generation else { return }
+                errors["usage"] = safe(error)
+            }
             for hourly in [true, false] {
                 let id = hourly ? "history24" : "history7"
                 do {
+                    guard !Task.isCancelled, generation == revision else { return }
                     let points = try await client.usageHistory(key: key, now: month.end, project: project, hourly: hourly)
                     if revision == generation {
                         let record = Record(value: points, date: Date(), period: Optional<String>.none)
                         if hourly { snapshot.hourly = record } else { snapshot.weekly = record }
                         errors[id] = nil
                     }
-                } catch { errors[id] = safe(error) }
+                } catch {
+                    guard !Task.isCancelled, revision == generation else { return }
+                    errors[id] = safe(error)
+                }
             }
         }
         if let key = keys["deepseek"] {
             do {
+                guard !Task.isCancelled, generation == revision else { return }
                 let (balances, available) = try await client.balance(key: key)
                 if revision == generation { snapshot.balances = Record(value: balances, date: Date(), period: nil); snapshot.available = available; errors["deepseek"] = nil }
-            } catch { errors["deepseek"] = safe(error) }
+            } catch {
+                guard !Task.isCancelled, revision == generation else { return }
+                errors["deepseek"] = safe(error)
+            }
         }
+        guard !Task.isCancelled, revision == generation else { return }
         expireMonth(); persist()
     }
     private func safe(_ error: Error) -> String {
@@ -204,9 +532,19 @@ struct Vault {
     private func persist() {
         guard !preview else { return }
         do {
+            #if UNIFIED_DESK
+            guard hostedActive else { return }
+            let data = try stableEncoding(snapshot)
+            guard data != lastCache, lastCache != nil || data != Data("{}".utf8) else { return }
+            #else
+            let data = try JSONEncoder().encode(snapshot)
+            #endif
             let dir = cache.deletingLastPathComponent()
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            try JSONEncoder().encode(snapshot).write(to: cache, options: .atomic)
+            try data.write(to: cache, options: .atomic)
+            #if UNIFIED_DESK
+            lastCache = data
+            #endif
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: cache.path)
         } catch { message = "缓存保存失败，本次读取仍可显示" }
     }
@@ -216,7 +554,7 @@ struct Vault {
         guard let data=try? JSONEncoder().encode(value) else{return}
         defaults.set(data,forKey:"openaiCreditSchedule");generation+=1;creditSchedule=value
         expireMonth();persist();onChange?();message="统计周期已保存，正在重新读取"
-        Task {await refresh()}
+        requestRefresh()
     }
     var periodLabel:String {creditSchedule.startDay==1 && !creditSchedule.firstEnabled ? "本月消耗":"本期消耗"}
     var periodRange:String {

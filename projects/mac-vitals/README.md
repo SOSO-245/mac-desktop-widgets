@@ -1,6 +1,12 @@
 # Mac 实时监测
 
-[Mac 1.3.8 下载](https://github.com/SOSO-245/mac-desktop-widgets/releases/download/v2026.12.17-r1/mac-vitals-macos.zip) · [本次变更](../../CHANGELOG.md)
+[桌面工具箱统一版](../../README.md) · [构建与测试](../../docs/BUILD.md) · [变更记录](../../CHANGELOG.md)
+
+在「桌面排列与外观」启用 Mac 实时监测，查看功率估算、CPU、内存、温度及网络流量。监测按需启动，关闭卡片后停止采集。
+
+## 旧版记录
+
+以下独立应用的安装、系统组件和更新步骤已停止维护。
 
 当前源码 1.3.8，macOS 14+ / Apple Silicon。显示系统功率估算、CPU、内存、温度与物理网卡流量；实时卡片每秒更新，WidgetKit 小组件的实际刷新由系统调度。
 

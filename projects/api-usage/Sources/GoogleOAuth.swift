@@ -196,7 +196,7 @@ enum GoogleOAuth {
                     }
                 }
                 listener.newConnectionHandler = { [weak self] client in
-                    Task { @MainActor in
+                    Task { @MainActor [weak self, client] in
                         guard let self, self.pending != nil, self.clients.count < 8 else { client.cancel(); return }
                         self.clients.append(client)
                         client.start(queue: .main)

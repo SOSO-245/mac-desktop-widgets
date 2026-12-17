@@ -79,10 +79,12 @@ enum CalendarWeatherAPI {
         let u=url("https://geocoding-api.open-meteo.com/v1/search",[.init(name:"name",value:text),.init(name:"count",value:"10"),.init(name:"language",value:"zh"),.init(name:"format",value:"json")])
         return try JSONDecoder().decode(Result.self,from:await read(u)).results?.filter(\.valid) ?? []
     }
+    #if !UNIFIED_DESK
     static func home() async throws->CalendarWeatherReading {
         let value=try JSONDecoder().decode(CalendarWeatherReading.self,from:await read(URL(string:"http://127.0.0.1:18763/v1/weather")!,local:true))
         guard let valid=value.validated() else{throw URLError(.cannotParseResponse)};return valid
     }
+    #endif
     static func airQuality(_ city:WeatherCity) async throws->Double? {
         let url=url("https://air-quality-api.open-meteo.com/v1/air-quality",[.init(name:"latitude",value:String(city.latitude)),.init(name:"longitude",value:String(city.longitude)),.init(name:"current",value:"pm2_5"),.init(name:"timeformat",value:"unixtime")])
         guard let root=try JSONSerialization.jsonObject(with:await read(url)) as? [String:Any],let current=root["current"] as? [String:Any],let units=root["current_units"] as? [String:String],let time=current["time"] as? Double,CalendarWeatherReading.fresh(time),["μg/m³","µg/m³"].contains(units["pm2_5"] ?? "") else{return nil}
@@ -118,16 +120,56 @@ enum CalendarWeatherAPI {
     @Published private(set) var searching=false
     @Published private(set) var locating=false
     @Published private(set) var locatedCity:WeatherCity?
-    private lazy var locator=CalendarWeatherLocation()
+    private var locator: CalendarWeatherLocation?
     private var locationChecked=Date.distantPast
     @Published private(set) var searchNote=""
     private var generation=UUID(),searchGeneration=UUID()
     private var lastAttempt=Date.distantPast
     private var timer:Timer?
+    #if UNIFIED_DESK
+    private var homeSource: AnyCancellable?
+    private var networkTask: Task<Void, Never>?
+    private var searchTask: Task<Void, Never>?
+    private var stopped = false
+    private let met = MetWeatherClient()
+
+    private func receiveHome(_ value: DeskWeather?) {
+        guard !stopped, source == .home else { return }
+        guard let value else {
+            reading = nil
+            note = "请启用家庭概览，或选择城市作为天气来源。"
+            return
+        }
+        reading = CalendarWeatherReading(temperature: value.temperature, humidity: value.humidity,
+                                         pm25: value.pm25, symbol: value.symbol,
+                                         condition: value.condition, checkedAt: value.checkedAt).validated()
+        note = reading == nil ? "家庭天气暂不可用" : ""
+    }
+    func stop() {
+        stopped = true
+        generation = UUID()
+        searchGeneration = UUID()
+        homeSource?.cancel()
+        networkTask?.cancel()
+        searchTask?.cancel()
+        timer?.invalidate()
+        locator?.cancel()
+        Task { [met] in await met.stop() }
+        DeskSignals.shared.duckWeather = nil
+    }
+    #endif
     private func publishDuckWeather() {
+        #if UNIFIED_DESK
+        guard !stopped else { return }
+        guard let reading, CalendarWeatherReading.fresh(reading.checkedAt) else {
+            DeskSignals.shared.duckWeather = nil
+            return
+        }
+        #else
         let folder=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/HomeAtlasToolbox/status")
         let file=folder.appendingPathComponent("calendar-weather.json")
         guard let reading,CalendarWeatherReading.fresh(reading.checkedAt) else{try? FileManager.default.removeItem(at:file);return}
+        #endif
         var condition:String
         switch reading.symbol {
         case "cloud.bolt", "cloud.bolt.fill", "cloud.bolt.rain.fill":condition="lightning-rainy"
@@ -140,9 +182,16 @@ enum CalendarWeatherAPI {
         default:condition="cloudy"
         }
         if ["台风","typhoon","hurricane","飓风"].contains(reading.condition.lowercased()){condition="typhoon"}
+        #if UNIFIED_DESK
+        DeskSignals.shared.duckWeather = DeskWeather(
+            temperature: reading.temperature, humidity: reading.humidity, pm25: reading.pm25,
+            symbol: reading.symbol, condition: condition, checkedAt: reading.checkedAt,
+            timezone: TimeZone.current.identifier)
+        #else
         let value:[String:Any]=["schema":1,"condition":condition,"checkedAt":reading.checkedAt,"timezone":TimeZone.current.identifier]
         try? FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
         if let bytes=try? JSONSerialization.data(withJSONObject:value){try? bytes.write(to:file,options:.atomic)}
+        #endif
     }
     init() {
         source=Source(rawValue:UserDefaults.standard.string(forKey:"calendarWeather.source") ?? "home") ?? .home
@@ -151,6 +200,10 @@ enum CalendarWeatherAPI {
     }
     var location:String {source == .home ? "家庭天气":source == .location ? locatedCity?.name ?? "系统定位":city?.name ?? "选择区县"}
     func start() {
+        #if UNIFIED_DESK
+        guard homeSource == nil, !stopped else { return }
+        homeSource = DeskSignals.shared.$homeWeather.removeDuplicates().sink { [weak self] in self?.receiveHome($0) }
+        #endif
         Task {await refresh(force:true)}
         timer=Timer.scheduledTimer(withTimeInterval:60,repeats:true) {[weak self] _ in Task {@MainActor in await self?.refresh()}}
     }
@@ -163,8 +216,22 @@ enum CalendarWeatherAPI {
         guard next.valid else{return};city=next;source = .city
         UserDefaults.standard.set(try? JSONEncoder().encode(next),forKey:"calendarWeather.city");UserDefaults.standard.set(source.rawValue,forKey:"calendarWeather.source");reset()
     }
-    private func reset() {generation=UUID();locator.cancel();locating=false;busy=false;reading=nil;trend=nil;note="";lastAttempt = .distantPast;Task {await refresh(force:true)}}
+    private func reset() {generation=UUID();locator?.cancel();locating=false;busy=false;reading=nil;trend=nil;note="";lastAttempt = .distantPast;Task {await refresh(force:true)}}
+    #if UNIFIED_DESK
     func search() async {
+        guard !stopped else { return }
+        searchTask?.cancel()
+        let task = Task { [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            await self.searchCity()
+        }
+        searchTask = task
+        await task.value
+    }
+    #else
+    func search() async { await searchCity() }
+    #endif
+    private func searchCity() async {
         let text=query.trimmingCharacters(in:.whitespacesAndNewlines)
         guard text.count>=2 else{searchNote="请输入至少两个字或字母";return}
         let request=UUID();searchGeneration=request;searching=true;searchNote="";results=[]
@@ -181,13 +248,36 @@ enum CalendarWeatherAPI {
     }
     private func requestLocation(allowPrompt:Bool) {
         guard !locating else{return};locating=true;note="正在定位…";let request=generation
-        locator.request(allowPrompt:allowPrompt) {[weak self] city,message in
+        if locator == nil { locator = CalendarWeatherLocation() }
+        locator?.request(allowPrompt:allowPrompt) {[weak self] city,message in
             guard let self,self.source == .location,self.generation==request else{return}
             self.locating=false;self.note=message;self.locationChecked=Date()
             if let city {self.locatedCity=city;self.reading=nil;self.trend=nil;self.lastAttempt = .distantPast;Task {await self.refresh(force:true)}}
         }
     }
     func refresh(force:Bool=false) async {
+        #if UNIFIED_DESK
+        guard !stopped else { return }
+        if source == .home {
+            networkTask?.cancel()
+            if force || reading.map({ !CalendarWeatherReading.fresh($0.checkedAt) }) == true {
+                receiveHome(DeskSignals.shared.homeWeather)
+            }
+            return
+        }
+        guard !busy else { return }
+        networkTask?.cancel()
+        let task = Task { [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            await self.performRefresh(force: force)
+        }
+        networkTask = task
+        await task.value
+        #else
+        await performRefresh(force: force)
+        #endif
+    }
+    private func performRefresh(force: Bool) async {
         let now=Date();if let trend,now.timeIntervalSince(trend.loadedAt)>10800 {self.trend=nil};if let reading,!CalendarWeatherReading.fresh(reading.checkedAt,now:now) {self.reading=nil}
         guard !busy,force || now.timeIntervalSince(lastAttempt)>=(source == .home ? 55:900) else{return}
         if source == .location && now.timeIntervalSince(locationChecked)>=900 {requestLocation(allowPrompt:false);return}
@@ -196,10 +286,22 @@ enum CalendarWeatherAPI {
         let request=generation;busy=true;lastAttempt=now
         do {
             let result:CalendarWeatherReading
-            if source == .home {result=try await CalendarWeatherAPI.home()}
+            if source == .home {
+                #if UNIFIED_DESK
+                busy = false
+                receiveHome(DeskSignals.shared.homeWeather)
+                return
+                #else
+                result=try await CalendarWeatherAPI.home()
+                #endif
+            }
             else if provider == .metNo {
                 async let air:Double? = try? CalendarWeatherAPI.airQuality(target!)
+                #if UNIFIED_DESK
+                let forecast = try await met.forecast(target!)
+                #else
                 let forecast=try await MetWeatherClient.shared.forecast(target!)
+                #endif
                 var current=forecast.reading;current.pm25=await air
                 guard request==generation else{return}
                 trend=forecast.trend;result=current

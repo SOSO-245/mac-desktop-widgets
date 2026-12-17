@@ -80,10 +80,13 @@ struct FlClashCard: View {
         .preferredColorScheme(.dark)
     }
 
+    private static let flIcon = NSWorkspace.shared.icon(forFile: ProxyClient.flclash.appPath)
+    private static let srIcon = NSWorkspace.shared.icon(forFile: ProxyClient.shadowrocket.appPath)
+
     private var header: some View {
         HStack(spacing: 7) {
             Button(action: onOpen) {
-                Image(nsImage: NSWorkspace.shared.icon(forFile: snapshot.client.appPath))
+                Image(nsImage: snapshot.client == .flclash ? Self.flIcon : Self.srIcon)
                     .resizable()
                     .interpolation(.high)
                     .frame(width: 24, height: 24)

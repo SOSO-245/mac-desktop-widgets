@@ -30,11 +30,13 @@ struct EnergyCard: View {
     private var status: String { snapshot.status(at:now) }
     private var warning: Bool { !snapshot.demo && status != "已同步 HA" }
     private func number(_ i:Int) -> String { snapshot.number(i,now:now) }
+    private var waitingForMeters:Bool { snapshot.requiresMeterPair(at:now) }
     private var powerNumber:String {
+        if waitingForMeters { return compact ? "待更新" : "合计待更新" }
         let value=snapshot.demo ? snapshot.value(0,now:now):snapshot.menuPowerValue(at:now)
         return value.map{String(format:$0>=1000 ? "%.0f":"%.1f",$0)} ?? "不可用"
     }
-    private var powerAvailable:Bool { powerNumber != "不可用" }
+    private var powerAvailable:Bool { !waitingForMeters && powerNumber != "不可用" }
     private func extra(_ metric:ExtraMetric)->String { snapshot.extraNumber(metric,now:now) }
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 0 : (size == .medium ? 4 : 7)) {
@@ -119,7 +121,9 @@ struct EnergyCard: View {
     private let controlPowerColor=Color(red:0.37,green:0.78,blue:1)
     @ViewBuilder private func meterLegend(_ meter:Meter)->some View {
         let color=meter == .home ? homePowerColor:controlPowerColor
-        let value=snapshot.meterPower(meter,now:now).map{String(format:"%.1f W",$0)} ?? "不可用"
+        let value=snapshot.meterPower(meter,now:now).map{String(format:"%.1f W",$0)}
+            ?? snapshot.lastMeterReport(meter,at:now).map{compact ? "上次 "+$0 : "上次上报 "+$0}
+            ?? "不可用"
         if compact {
             VStack(alignment:meter == .control ? .leading:.trailing,spacing:2) {
                 HStack(spacing:3) {
@@ -152,7 +156,16 @@ struct EnergyCard: View {
                         }
                     } else { PowerWater(share:share,controlOnLeft:true,character:waterTheme,animated:animatePower && !reduceMotion,interactive:interactiveWater,weather:snapshot.duckWeather,timezone:snapshot.timezone) }
                 } else {
-                    VStack { Spacer(); Capsule().fill(.white.opacity(0.08)).frame(height:5) }
+                    if waitingForMeters {
+                        HStack(spacing:4) {
+                            Image(systemName:"clock")
+                            Text(compact ? "等待两户数据" : "暂停显示占比 · 用电量和电费待核对")
+                        }.font(.system(size:10,weight:.medium)).lineLimit(1).minimumScaleFactor(0.75)
+                            .foregroundStyle(ice).frame(maxWidth:.infinity).padding(.vertical,5)
+                            .background(.white.opacity(0.055),in:RoundedRectangle(cornerRadius:7))
+                    } else {
+                        VStack { Spacer(); Capsule().fill(.white.opacity(0.08)).frame(height:5) }
+                    }
                 }
             }.frame(height:size == .medium ? 40:37).anchorPreference(key:WaterSurfaceAnchor.self,value:.bounds){$0}
             HStack(spacing:compact ? 4:12) {meterLegend(.control);Spacer(minLength:0);meterLegend(.home)}

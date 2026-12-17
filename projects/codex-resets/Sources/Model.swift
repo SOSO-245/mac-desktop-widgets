@@ -261,13 +261,37 @@ enum ResetJSON {
         return decoder
     }
 
+    #if UNIFIED_DESK
+    // Two independent stores decode concurrently. Keep the mutable Foundation
+    // formatters private and serialize their use, including their lazy setup.
+    private final class DateParser: @unchecked Sendable {
+        private let lock = NSLock()
+        private let fractional = ISO8601DateFormatter()
+        private let plain = ISO8601DateFormatter()
+
+        init() {
+            fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            plain.formatOptions = [.withInternetDateTime]
+        }
+
+        func parse(_ text: String) -> Date? {
+            lock.withLock { fractional.date(from: text) ?? plain.date(from: text) }
+        }
+    }
+    private static let dateParser = DateParser()
+    #endif
+
     static func parseISO8601(_ text: String) -> Date? {
+        #if UNIFIED_DESK
+        return dateParser.parse(text)
+        #else
         let fractional = ISO8601DateFormatter()
         fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         if let value = fractional.date(from: text) { return value }
         let plain = ISO8601DateFormatter()
         plain.formatOptions = [.withInternetDateTime]
         return plain.date(from: text)
+        #endif
     }
 }
 
@@ -626,6 +650,12 @@ actor ResetStore {
     private let defaults: UserDefaults
     private func retryDate(_ path: String) -> Date? { defaults.object(forKey: "public-api-retry-" + path) as? Date }
     private var inFlight: Task<ResetSnapshot, Never>?
+    #if UNIFIED_DESK
+    func shutdown() {
+        inFlight?.cancel()
+        session.invalidateAndCancel()
+    }
+    #endif
     init(session: URLSession? = nil, defaults: UserDefaults = .standard) {
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
@@ -721,6 +751,12 @@ actor AntigravityResetStore {
     private let session: URLSession
     private let defaults: UserDefaults
     private var inFlight: Task<ResetSnapshot, Never>?
+    #if UNIFIED_DESK
+    func shutdown() {
+        inFlight?.cancel()
+        session.invalidateAndCancel()
+    }
+    #endif
 
     private static let cacheKey = "antigravity-v1-events"
     private static let primaryRetryKey = "antigravity-retry-primary"

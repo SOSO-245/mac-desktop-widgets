@@ -7,16 +7,35 @@ import Darwin
     private var pending=Data(), network=NetworkRate(), lastStart=Date.distantPast
     private var running=false
     private var thermalMood=ThermalMoodFilter()
-    func start(){running=true;launch();timer=Timer.scheduledTimer(withTimeInterval:2,repeats:true){[weak self] _ in Task{@MainActor in guard let self else{return};if Date().timeIntervalSince(self.snapshot.date)>10 {self.snapshot.message="等待采集恢复";self.onUpdate?(self.snapshot);if Date().timeIntervalSince(self.lastStart)>15{self.launch()}}}}}
+    private var period = 1000
+
+    func start(milliseconds: Int = 1000) {
+        let sampleInterval = max(1000, min(milliseconds, 6000))
+        guard !running || period != sampleInterval else { return }
+        timer?.invalidate()
+        period = sampleInterval
+        running = true
+        launch()
+        let check = max(2, Double(period) / 1000)
+        timer = Timer.scheduledTimer(withTimeInterval: check, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.running, Date().timeIntervalSince(self.snapshot.date) > max(10, check * 3) else { return }
+                self.snapshot.message = "等待采集恢复"
+                self.onUpdate?(self.snapshot)
+                if Date().timeIntervalSince(self.lastStart) > max(15, check * 3) { self.launch() }
+            }
+        }
+        timer?.tolerance = 0.5
+    }
     private func launch(){
         guard running else{return};stopProcess();lastStart=Date();pending=Data();network=NetworkRate()
-        let p=Process(),output=Pipe();p.executableURL=Bundle.main.url(forResource:"macmon",withExtension:nil);p.arguments=["pipe","--soc-info","-i","1000"];p.standardOutput=output;p.standardError=FileHandle.nullDevice
+        let p=Process(),output=Pipe();p.executableURL=Bundle.main.url(forResource:"macmon",withExtension:nil);p.arguments=["pipe","--soc-info","-i",String(period)];p.standardOutput=output;p.standardError=FileHandle.nullDevice
         guard p.executableURL != nil else{snapshot.message="采集器缺失";onUpdate?(snapshot);return}
         process=p;pipe=output
         output.fileHandleForReading.readabilityHandler = {[weak self,weak p] handle in
             let data=handle.availableData
             if data.isEmpty{handle.readabilityHandler=nil;return}
-            Task{@MainActor in guard let self,self.process === p else{return};self.receive(data)}
+            Task{@MainActor in guard let self, self.running, let p, self.process === p else{return};self.receive(data)}
         }
         do{try p.run()}catch{snapshot.message="采集器无法启动";onUpdate?(snapshot)}
     }

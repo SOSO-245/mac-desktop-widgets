@@ -1,11 +1,23 @@
 import AppKit
 import SwiftUI
+#if !UNIFIED_DESK
 import WidgetKit
+#endif
 import Combine
 import ServiceManagement
 
 @MainActor final class CalendarModel:ObservableObject {
     @Published var selected=Almanac.clamp(Date())
+    #if UNIFIED_DESK
+    private let holidayProvider = HolidayStore()
+    private var stopped = false
+    func stop() {
+        stopped = true
+        browsingTimer?.invalidate()
+        cloudSync.stop()
+        Task { [holidayProvider] in await holidayProvider.stop() }
+    }
+    #endif
     @Published var holidays=HolidayStore.cached()
     @Published var busy=false
     @Published var data=CalendarDataStore.load() {didSet {publishBirthdayBadge()}}
@@ -18,10 +30,15 @@ import ServiceManagement
     func publishBirthdayBadge(now:Date=Date()) {
         var calendar=Calendar(identifier:.gregorian);calendar.timeZone=TimeZone(identifier:"Asia/Shanghai")!
         guard let end=calendar.date(byAdding:.day,value:1,to:calendar.startOfDay(for:now)) else{return}
+        #if UNIFIED_DESK
+        let birthday = data.birthdays.contains { $0.valid && $0.occurs(on: now) }
+        DeskSignals.shared.birthdayUntil = birthday ? end : nil
+        #else
         let record:[String:Any] = ["active":data.birthdays.contains{$0.valid && $0.occurs(on:now)},"generatedAt":now.timeIntervalSince1970,"validUntil":end.timeIntervalSince1970]
         let folder=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/HomeAtlasToolbox/status")
         try? FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
         if let bytes=try? JSONSerialization.data(withJSONObject:record) {try? bytes.write(to:folder.appendingPathComponent("calendar-birthday.json"),options:.atomic)}
+        #endif
     }
     func addBirthday(_ birthday:Birthday)->Bool {
         var next=data
@@ -34,11 +51,18 @@ import ServiceManagement
     func removeBirthday(_ id:UUID) {var next=data;next.birthdays.removeAll{$0.id==id};_=apply(next)}
     func apply(_ next:CalendarUserData)->Bool {
         do {try CalendarDataStore.save(next);data=next;storageNote=""
+            #if UNIFIED_DESK
+            cloudSync.localChanged()
+            return true
+            #else
             do {try CalendarDataStore.mirror(next)} catch {storageNote="已保存，桌面组件等待同步"}
-            WidgetCenter.shared.reloadTimelines(ofKind:calendarWidgetKind);cloudSync.localChanged();return true}
+            WidgetCenter.shared.reloadTimelines(ofKind:calendarWidgetKind);cloudSync.localChanged();return true
+            #endif
+        }
         catch {storageNote="设置未完整保存或组件尚未同步，请重试。";return false}
     }
     func beginBirthday(_ existing:Birthday?=nil) {editingBirthday=existing;showBirthdayEditor=true}
+    #if !UNIFIED_DESK
     @Published var autoStart=SMAppService.mainApp.status == .enabled
     @Published var startupNote=""
     func setAutoStart(_ enabled:Bool) {
@@ -49,6 +73,7 @@ import ServiceManagement
             startupNote=SMAppService.mainApp.status == .requiresApproval ? "请在系统设置的登录项中允许万年历" : ""
         } catch {startupNote="开机启动未设置成功";autoStart=SMAppService.mainApp.status == .enabled}
     }
+    #endif
     var followsToday=true
     private var browsingDeadline:Date?
     private var browsingTimer:Timer?
@@ -69,7 +94,14 @@ import ServiceManagement
     func update(force:Bool=false) async {
         guard !busy else {return};busy=true
         let requestedYear=Almanac.year(selected)
+        #if UNIFIED_DESK
+        guard !stopped else { return }
+        let available = await holidayProvider.load(year: requestedYear, force: force)
+        guard !stopped else { return }
+        holidays = available
+        #else
         holidays=await HolidayStore.shared.load(year:requestedYear,force:force)
+        #endif
         busy=false
         if Almanac.year(selected) != requestedYear {await update()}
     }
@@ -133,8 +165,12 @@ struct CalendarWindow:View {
             }
             if showHelp {
                 VStack(alignment:.leading,spacing:7) {
+                    #if UNIFIED_DESK
+                    Text("在桌面工具箱的万年历设置中，切换桌面月历与日期天气。")
+                    #else
                     Text("添加到桌面：右键桌面 → 编辑小组件 → 搜索“万年历” → 选择小 / 中 / 大。")
                     Text("组件内可翻日、翻月、选择日期；点击主体打开完整日历。回到今天后自动跟随当天。")
+                    #endif
                     Text("假期数据来自 holiday-cn，按国务院通知整理，每天检查更新。未收录年份不推算调休；普通周末与法定假日分开显示。")
                     Link("查看节假日数据来源",destination:URL(string:"https://github.com/NateScarlet/holiday-cn")!)
                 }.font(.system(size:11)).foregroundStyle(muted).frame(maxWidth:.infinity,alignment:.leading)
@@ -206,6 +242,7 @@ struct MonthYearButton:View {
             .popover(isPresented:$choosing,arrowEdge:.bottom) {MonthChooser(selected:selected,action:action,close:{choosing=false})}
     }
 }
+#if !UNIFIED_DESK
 struct MenuCalendar:View {
     var menuSurface=false
     @ObservedObject var model:CalendarModel
@@ -415,3 +452,4 @@ struct MenuCalendar:View {
         withExtendedLifetime(delegate) {}
     }
 }
+#endif

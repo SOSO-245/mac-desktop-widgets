@@ -80,6 +80,13 @@ struct DesktopDatePopover:View {
     }
 }
 struct CalendarWeatherCard:View {
+    #if UNIFIED_DESK
+    @Environment(\.deskCalendarClockVisible) private var clockVisible
+    @Environment(\.deskEconomy) private var economy
+    #else
+    private var clockVisible: Bool { true }
+    private var economy: Bool { false }
+    #endif
     @AppStorage("calendarWeather.fullCardEffects") private var fullCardEffects=true
     @AppStorage("calendarWeather.effectIntensity") private var effectIntensity=0.65
     @ObservedObject var model:CalendarModel
@@ -117,13 +124,15 @@ struct CalendarWeatherCard:View {
                      .popover(isPresented:$showingBirthdays,arrowEdge:.bottom) {BirthdayReminderPopover(reminders:reminders)}
                 }
                 Spacer(minLength:0)
-                TimelineView(.periodic(from:.now,by:1)) {context in
-                    Button {clock12Hour.toggle()} label:{
-                        Text(clock(context.date)).font(.system(size:clock12Hour ? 18:(reminders.isEmpty ? 24:22),weight:.medium,design:.rounded)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
-                            .frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
-                    }.buttonStyle(.plain).focusEffectDisabled().foregroundStyle(.white)
-                     .help("点击切换12／24小时制 · 北京时间").accessibilityLabel("当前时间，点击切换12或24小时制")
-                }
+                if clockVisible {
+                    TimelineView(.periodic(from: clockStart, by: economy ? 60 : 1)) {context in
+                        Button {clock12Hour.toggle()} label:{
+                            Text(clock(context.date)).font(.system(size:clock12Hour ? 18:(reminders.isEmpty ? 24:22),weight:.medium,design:.rounded)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
+                                .frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
+                        }.buttonStyle(.plain).focusEffectDisabled().foregroundStyle(.white)
+                         .help("点击切换12／24小时制 · 北京时间").accessibilityLabel("当前时间，点击切换12或24小时制")
+                    }
+                } else { Color.clear.frame(height: 28) }
             }.frame(maxWidth:.infinity,alignment:.leading)
             Rectangle().fill(.white.opacity(0.15)).frame(width:0.5)
             VStack(alignment:.leading,spacing:5) {
@@ -185,8 +194,20 @@ struct CalendarWeatherCard:View {
         }.buttonStyle(.plain).focusEffectDisabled().accessibilityLabel("\(range.title)温度曲线，点击切换时间范围")
         .help("点击切换未来24小时、过去一周、未来一周。数据为所选区县的天气模型；未来数据为预报。")
     }
-    private func clock(_ date:Date)->String {
-        let format=DateFormatter();format.locale=Locale(identifier:"zh_CN");format.timeZone=TimeZone(identifier:"Asia/Shanghai");format.dateFormat=clock12Hour ? "a h:mm:ss":"HH:mm:ss";return format.string(from:date)
+    private var clockStart: Date {
+        // Align minute ticks even when the panel becomes visible partway through a minute.
+        let interval: TimeInterval = economy ? 60 : 1
+        return Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970 / interval) * interval)
+    }
+    private static let clocks = ["HH:mm:ss", "a h:mm:ss", "HH:mm", "a h:mm"].map { format in
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
+        formatter.dateFormat = format
+        return formatter
+    }
+    private func clock(_ date: Date) -> String {
+        Self.clocks[(economy ? 2 : 0) + (clock12Hour ? 1 : 0)].string(from: date)
     }
 }
 struct CalendarDesktopContent:View {

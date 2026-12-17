@@ -105,6 +105,28 @@ private final class RedirectProtocol: URLProtocol, @unchecked Sendable {
         var passed = 0
         func done(_ name: String) { passed += 1; print("PASS \(name)") }
 
+        #if UNIFIED_DESK
+        do {
+            let prefs = Fixture(), mock = MockTransport()
+            var reads = 0
+            let controller = FlClashNodeController(readPreferences: {
+                reads += 1
+                return prefs.preferences()
+            }, transport: mock)
+            controller.open()
+            controller.close()
+            try await Task.sleep(for: .milliseconds(30))
+            try check(reads == 0 && mock.requests.isEmpty, "A queued load must not read preferences after closing")
+            controller.open()
+            try await ready(controller)
+            try check(reads > 0 && mock.probeCalls > 0, "Reopening did not refresh and test")
+            controller.close()
+            let saved = reads
+            try await Task.sleep(for: .milliseconds(1100))
+            try check(reads == saved && mock.activeProbes == 0, "Identity poll or probe survived close")
+            done("Closing before initial task, reopening and cancellation of identity polling")
+        }
+        #endif
         do {
             let mock = MockTransport()
             mock.entries["Cycle"] = ["type": "Selector", "now": "Cycle", "all": ["Cycle"]]
