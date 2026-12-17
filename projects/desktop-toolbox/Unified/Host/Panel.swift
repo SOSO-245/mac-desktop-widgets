@@ -164,6 +164,7 @@ private struct GlassSurface: View {
         let surface = GlassSurface(content: AnyView(card.view().id(presentation)), glass: desk.glass, economy: desk.lightweight,
                                    brightness: desk.brightness, transparency: desk.transparency)
             .frame(width: frame.width, height: frame.height)
+            .environment(\.deskPreview, desk.preview)
             .defaultAppStorage(desk.defaults)
         if let h = panel.contentView as? NSHostingView<AnyView> {
             h.rootView = AnyView(surface)

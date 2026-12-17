@@ -4,6 +4,12 @@ import ServiceManagement
 
 let mint = Color(red: 0.35, green: 1, blue: 0.77)
 let muted = Color(red: 0.66, green: 0.75, blue: 0.85)
+
+private func siliconRecordText(_ label: String, _ record: Record<SiliconAmount>?) -> String {
+    guard let record else { return label + " · 尚未读到" }
+    return label + " " + money(record.value.amount, record.value.currency) + " · 缓存于 " + record.date.formatted()
+}
+
 struct Glass: NSViewRepresentable {
     var radius: CGFloat = 28
     func makeNSView(context: Context) -> NSVisualEffectView {
@@ -39,15 +45,31 @@ struct Card: View {
         NSWorkspace.shared.open(URL(string: url)!)
     }
     var points: [CostPoint] { store.snapshot.costHistory?.value ?? [] }
-    private var siliconCaption: String {
+    private var siliconLoginExpired: Bool {
         #if UNIFIED_DESK
-        if store.siliconNeedsLogin { return "请重新网页登录并保存 ↗" }
+        return store.siliconNeedsLogin
+        #else
+        return !store.preview && SiliconWebLogin.shared.needsLogin
         #endif
-        if size == "large" {
-            return store.snapshot.siliconBalance.map { "网页缓存 " + $0.date.formatted(date: .omitted,time: .shortened) } ?? "余额需在官网手动缓存"
+    }
+    private var siliconBillCaption: String {
+        guard let bill = store.siliconCurrentBill else { return "本月未读到" }
+        return "本月缓存 " + money(bill.value.amount, bill.value.currency)
+    }
+    private var siliconCaption: String {
+        let balance = store.snapshot.siliconBalance
+        var caption = balance == nil ? "余额未读到" : "余额缓存"
+        if siliconLoginExpired {
+            caption = "登录过期 · " + caption
+        } else if size == "large", let balance {
+            caption += " " + balance.date.formatted(date: .numeric, time: .shortened)
         }
-        return store.siliconCurrentBill.map { "网页缓存 · 本月 " + money($0.value.amount, $0.value.currency) } ??
-            (store.snapshot.siliconBalance == nil ? "登录后缓存" : "网页缓存 · 本月账单待同步")
+        return size == "large" ? caption : caption + " · " + siliconBillCaption
+    }
+    private var siliconHelp: String {
+        let action = siliconLoginExpired ? "请重新网页登录并保存，恢复自动同步。" : "点击打开登录与账单窗口，也可手动缓存当前页面的读数。"
+        return [siliconRecordText("余额", store.snapshot.siliconBalance),
+                siliconRecordText("本月账单", store.siliconCurrentBill), action].joined(separator: "\n")
     }
     var body: some View {
         VStack(alignment: .leading, spacing: size == "large" ? 10 : size == "medium" ? 6 : 8) {
@@ -135,10 +157,10 @@ struct Card: View {
                         Text(siliconCaption).lineLimit(1).minimumScaleFactor(0.8)
                     }.font(.system(size: 9)).foregroundStyle(muted)
                     Spacer(minLength: 1)
-                    Text("本月账单 · " + (store.siliconCurrentBill.map { money($0.value.amount,$0.value.currency) } ?? "待同步"))
-                        .font(.system(size: 10)).foregroundStyle(muted).lineLimit(1)
+                    Text(siliconBillCaption)
+                        .font(.system(size: 10)).foregroundStyle(muted).lineLimit(1).minimumScaleFactor(0.75)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .contentShape(Rectangle()).onTapGesture { openProvider("siliconflow") }.help("打开硅基流动登录与账单缓存窗口")
+                    .contentShape(Rectangle()).onTapGesture { openProvider("siliconflow") }.help(siliconHelp)
             }.frame(maxHeight: .infinity)
             HStack { Circle().fill(store.preview ? .orange : mint).frame(width: 4, height: 4); Text(store.preview ? "示例数据" : store.periodRange); Spacer(); Button("设置连接", action: settings).buttonStyle(.plain).foregroundStyle(.cyan) }.font(.system(size: 9)).foregroundStyle(muted)
         }.frame(maxHeight: .infinity, alignment: .topLeading)
@@ -186,10 +208,10 @@ struct Card: View {
                     stateLine(provider: "deepseek")
                     Spacer(minLength: 2)
                     metric("硅基流动 余额", store.snapshot.siliconBalance.map { money($0.value.amount, $0.value.currency) } ?? "—",
-                           color: .cyan, provider: "siliconflow", help: "打开硅基流动官网与账单同步窗口")
+                           color: .cyan, provider: "siliconflow", help: siliconHelp)
                     Text(siliconCaption)
                         .font(.system(size: 8)).foregroundStyle(muted).minimumScaleFactor(0.75).lineLimit(1)
-                        .onTapGesture { openProvider("siliconflow") }
+                        .onTapGesture { openProvider("siliconflow") }.help(siliconHelp)
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }.frame(height: 69)
             UsageBars(store: store, height: 25)
@@ -339,13 +361,17 @@ struct SettingsPanel: View {
                 }
                 GroupBox("硅基流动 · 国内站") {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("保存登录后，每 30 分钟同步北京时间本月账单。余额需在官网余额页手动缓存。").foregroundStyle(.secondary)
+                        Text("保存登录后，卡片运行期间约每 30 分钟自动同步余额和本月账单。账单月份按北京时间计算。").foregroundStyle(.secondary)
                         Text(silicon.billingStatus).font(.callout)
-                        if let r = store.snapshot.siliconBalance { Text("网页余额：" + money(r.value.amount,r.value.currency) + " · 缓存 " + r.date.formatted()).font(.callout) }
-                        if let r = store.snapshot.siliconMonthly { Text((r.period ?? "账单") + "账单金额：" + money(r.value.amount,r.value.currency) + " · 缓存 " + r.date.formatted()).font(.callout) }
-                        if let r = store.snapshot.siliconOtherMonth, r.period != store.snapshot.siliconMonthly?.period {
-                            Text((r.period ?? "") + " 历史账单 " + money(r.value.amount, r.value.currency)).font(.callout)
+                        Text(siliconRecordText("余额", store.snapshot.siliconBalance)).font(.callout)
+                        Text(siliconRecordText("本月账单", store.siliconCurrentBill)).font(.callout)
+                        if store.siliconCurrentBill == nil, let r = store.snapshot.siliconMonthly {
+                            Text(siliconRecordText((r.period ?? "") + " 历史账单", r)).font(.callout)
                         }
+                        if let r = store.snapshot.siliconOtherMonth, r.period != store.snapshot.siliconMonthly?.period {
+                            Text(siliconRecordText((r.period ?? "") + " 历史账单", r)).font(.callout)
+                        }
+                        Text("也可打开“登录与账单”，在官网余额页或账单页手动缓存读数。").font(.caption).foregroundStyle(.secondary)
                         HStack { Button("登录与账单…") { silicon.show() }; Link("打开控制台 ↗", destination: URL(string: "https://cloud.siliconflow.cn/")!); Link("接口公告 ↗", destination: URL(string: "https://docs.siliconflow.cn/docs/release-notes/overview")!) }
                     }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
                 }

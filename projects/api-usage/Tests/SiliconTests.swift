@@ -6,12 +6,22 @@ import JavaScriptCore
   func check(_ value: Bool) { precondition(value); count += 1 }
   let wallet = URL(string:"https://cloud.siliconflow.cn/me/expensebill")!
   let bills = URL(string:"https://cloud.siliconflow.cn/me/bills")!
-  let balance:[String:Any] = ["kind":"balance","text":"余额 ¥123.4567… （剩余可透支额度 ¥ 0）"]
+  let balance:[String:Any] = ["kind":"balance","text":"余额 ¥123.4567 （剩余可透支额度 ¥ 0）"]
   let monthly:[String:Any] = ["kind":"monthly","text":"¥ 4.25","period":"2026-10","unfiltered":true]
   func raw(_ rows:[[String:Any]], auth:Bool = true) -> [String:Any] { ["authenticated":auth,"values":rows] }
   func rejected(_ value:[String:Any],_ url:URL?) { check((try? SiliconPageReading.parse(value,url:url)) == nil) }
   let a = try SiliconPageReading.parse(raw([balance]),url:wallet)
   check(a.value.amount == Decimal(string:"123.4567") && a.period == nil)
+  check(SiliconPageReading.isBalance(wallet) && !SiliconPageReading.isBalance(bills))
+  for text in ["余额￥-1,234.56", "账户余额：CNY -1,234.56", "可用余额 RMB -1234.56 （可透支额度￥9,876.53）"] {
+      let entry = try SiliconPageReading.currentBalance(raw([["kind":"balance","text":text]]), url:wallet)
+      check(entry.value.amount == Decimal(string:"-1234.56") && entry.value.currency == "CNY")
+  }
+  for text in ["余额 ¥123.4567… （剩余可透支额度 ¥ 0）","余额 ￥12...","余额 4.25","余额 $ 4.25","余额 ¥1 ¥2",
+               "剩余可透支额度 ¥3","余额 ¥ 2.00 充值 ¥100","充值余额 ¥2","余额 ￥12,34.56","余额 ¥0.09（剩余可透支额度 $2）"] {
+      rejected(raw([["kind":"balance","text":text]]),wallet)
+  }
+  check((try? SiliconPageReading.currentBalance(raw([monthly]),url:bills)) == nil)
   let b = try SiliconPageReading.parse(raw([monthly]),url:bills)
   check(b.value.amount == Decimal(string:"4.25") && b.period == "2026-10")
   let beforeRollover = ISO8601DateFormatter().date(from: "2026-10-31T15:59:59Z")!
@@ -85,9 +95,10 @@ import JavaScriptCore
   js.evaluateScript(#"""
     const getComputedStyle = () => ({visibility:'visible'});
     class MouseEvent { constructor(type, options) {this.type = type; this.button = options.button} }
-    let location, document, clicked;
+    let location, document, clicked, hovered;
     function fixture(opts) {
       clicked = 0;
+      hovered = 0;
       location = {origin: opts.foreign ? 'https://example.org' : 'https://cloud.siliconflow.cn',
                   pathname: opts.path || '/me/bills'};
       const node = (text, hidden=false) => ({
@@ -104,6 +115,23 @@ import JavaScriptCore
       const icon = Object.assign(node(''), {matches(){return true},nextElementSibling:amount});
       label.nextElementSibling = opts.icon ? icon : amount;
       const nodes = [label, amount];
+      const wallet = node(opts.row || '余额 ¥ 12.34 （剩余可透支额度 ￥ 9527.70）');
+      const tip = node(opts.tip || '12.3456'), extra = node('12.34567'), price = node('￥12.3…');
+      price.getBoundingClientRect = () => ({left:0,top:0,width:18,height:12});
+      price.dispatchEvent = e => {if (e.type==='mouseover' || e.type==='mouseenter') hovered++; else clicked++};
+      price.getAttribute = k => opts.linked && k === 'aria-describedby' ? 'balance-help' : null;
+      wallet.querySelectorAll = () => opts.price ? [price,node('￥200')] : [];
+      wallet.getAttribute = name => name === 'title' ? opts.title : name === 'aria-label' ? opts.aria : null;
+      if (!opts.split) {
+        const tabs = node(wallet.innerText + ' 充值');
+        tabs.contains = e => e === wallet;
+        nodes.push(tabs);
+      }
+      if (opts.split) {
+        const key = node('账户余额');
+        key.parentElement = node('账户余额 ￥ 12.34');
+        nodes.push(key);
+      }
       const panel = node('选项'), list = node('');
       if (opts.dropdown) {
         const dropdown = node('按日'), day = node('按日'), choice = node('按月');
@@ -128,9 +156,11 @@ import JavaScriptCore
       if (!opts.filtered) nodes.push(node('请选择产品'));
       if (opts.duplicate) nodes.push(node('账单金额'));
       const month = Object.assign(node(''), {value:opts.period || '2026-11'});
-      document = {getElementById(id){return id==='bill-period' && opts.open && !opts.unrelated ? list : null},querySelectorAll(s) {
+      document = {getElementById(id){return id==='balance-help' && opts.linked ? tip : id==='bill-period' && opts.open && !opts.unrelated ? list : null},querySelectorAll(s) {
+        if (s.startsWith('[role="tooltip"]')) return opts.tip ? (opts.two ? [tip,extra] : [tip]) : [];
         if (s.startsWith('.ant-select-dropdown,')) return opts.open ? [panel] : [];
         if (s === 'a[href]') return opts.loggedOut ? [] : [nav];
+        if (s === '[role="tab"]') return opts.split ? [] : [wallet,node('充值 ¥200.00'),node('余额 ￥7.89',true),...(opts.duplicate?[node('余额 ￥7.89')]:[])];
         if (s.startsWith('input[placeholder="选择月份"')) return opts.noPicker ? [] : [month];
         if (s.startsWith('button,label,')) return opts.custom || opts.dropdown ? [] : [node('按月')];
         if (s.startsWith('[aria-busy=')) return opts.busy ? [node('')] : [];
@@ -139,14 +169,52 @@ import JavaScriptCore
       }};
     }
     """#)
-  func page(_ options: String = "{}", select: Bool = true) -> [String:Any] {
-      let result = js.evaluateScript("fixture(" + options + ");" + SiliconPageReading.pageScript(selectMonthly: select))
+  func page(_ options: String = "{}", select: Bool = true, hover: Bool = false, expectTip: Bool = false) -> [String:Any] {
+      let result = js.evaluateScript("fixture(" + options + ");" + SiliconPageReading.pageScript(selectMonthly: select,
+          hoverBalance: hover, expectNewTooltip: expectTip))
       precondition(js.exception == nil)
       return result!.toDictionary() as! [String:Any]
   }
   let normalized = try SiliconPageReading.currentBill(page("{path:'/me/bills/',icon:true,folded:true,period:'2026年11月'}"),
       url:URL(string:"https://cloud.siliconflow.cn/me/bills/"), at:rollover)
   check(normalized.value.amount == 0)
+  let clipped = "{path:'/me/expensebill',row:'余额 ￥12.3…（剩余可透支额度 ¥200）',price:true,"
+  let manual = page(clipped + "}")
+  check(manual["hoveredBalance"] == nil && js.evaluateScript("hovered")?.toInt32() == 0)
+  let waiting = page(clipped + "}",hover:true)
+  check(waiting["hoveredBalance"] as? Bool == true && js.evaluateScript("hovered")?.toInt32() == 2)
+  check(SiliconBillProbe(waiting).summary.contains("targets=1 hover=1 tooltips=0 linked=0 tips=0"))
+  rejected(waiting,wallet)
+  for (args, fresh) in [("tip:'¥12.3456'",true), ("tip:'余额 12.3456',linked:true,two:true",false)] {
+      let shown = page(clipped + args + "}",expectTip:fresh)
+      let amount = try SiliconPageReading.currentBalance(shown,url:wallet)
+      check(amount.value.amount == Decimal(string:"12.3456"))
+      check(!SiliconBillProbe(shown).summary.contains("12.3456"))
+      check(js.evaluateScript("hovered+clicked")?.toInt32() == 0)
+  }
+  for (args, fresh) in [("tip:'12.3456'",false), ("tip:'12.3456',two:true",true), ("tip:'12.3456…'",true),
+                        ("tip:'¥12.3'",true),("tip:'12.3456 充值 ¥200'",true),("tip:'12.45'",true),
+                        ("tip:'赠金 ¥12.3456'",true),("tip:'可透支额度 ¥12.3456'",true)] {
+      let shown = page(clipped + args + "}",expectTip:fresh)
+      check(js.evaluateScript("hovered+clicked")?.toInt32() == 0)
+      rejected(shown,wallet)
+  }
+  for extra in ["", "row:'余额￥12.34'", "split:true", "row:'余额 ¥12.3… （剩余可透支额度￥200）',title:'12.34'",
+                "row:'余额 ￥12.3...',aria:'余额 ￥12.34'"] {
+      let rawPage = page("{path:'/me/expensebill/'," + extra + "}")
+      let entry = try SiliconPageReading.currentBalance(rawPage, url:wallet)
+      check(entry.value.amount == Decimal(string:"12.34"))
+      check(SiliconBillProbe(rawPage).phase == .sample && js.evaluateScript("clicked")?.toInt32() == 0)
+      check(!SiliconBillProbe(rawPage).summary.contains("12.34"))
+  }
+  for (extra, phase) in [("row:'充值￥12.34'",SiliconBillProbe.Phase.label),("row:'余额 ¥12.3…'",.amount),
+      ("row:'余额 ¥12.3…',title:'12.3'",.amount), ("row:'余额 ¥12.3…',title:'12.44'",.amount),
+      ("row:'余额 ¥12.3…',title:'12.34',aria:'12.35'",.amount), ("row:'余额 ￥12.3 充值 ￥45'",.amount),
+      ("duplicate:true",.label), ("loggedOut:true",.navigation), ("foreign:true",.origin), ("busy:true",.busy)] {
+      let bad = page("{path:'/me/expensebill'," + extra + "}")
+      check(SiliconBillProbe(bad).phase == phase && js.evaluateScript("clicked")?.toInt32() == 0)
+      rejected(bad,wallet)
+  }
   check(SiliconBillProbe(page("{noPicker:true}")).phase == .select && js.evaluateScript("clicked")?.toInt32() == 1)
   check(SiliconBillProbe(page("{noPicker:true}",select:false)).phase == .month)
   let custom = page("{noPicker:true,custom:true}")

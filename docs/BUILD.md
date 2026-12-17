@@ -13,6 +13,15 @@ python3 -B scripts/check_public.py
 
 构建只产生一个应用，不安装或登记登录项。集成测试使用隔离目录与模拟数据，检查按需启动、七张卡片的三档尺寸、设置切换、布局及关闭释放。附加 `--bench all --seconds 30` 可观察隐藏模拟卡片的资源消耗。这个数字不代表真实网络或桌面动画负载。
 
+另可在构建后验证角色的运动范围、方向、水波和停帧策略。
+
+```sh
+base=projects/desktop-toolbox/Unified
+out="$base/build/arm64/release"
+xcrun swiftc -target arm64-apple-macosx14.0 -swift-version 5 -parse-as-library -I "$out" "$base/Tests/WaterMotionTests.swift" "$out/libDeskCore.a" "$out/libToolboxKit.a" -o "$out/water-tests"
+"$out/water-tests"
+```
+
 ## 源码入口
 
 - `projects/desktop-toolbox/Unified/Host` 管理设置窗口、菜单、卡片生命周期与布局。`Core` 提供模块间共享状态。

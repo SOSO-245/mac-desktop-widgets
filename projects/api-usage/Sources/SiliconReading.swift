@@ -26,22 +26,36 @@ struct SiliconBillProbe: Equatable {
     private static let counters = ["links", "controls", "months", "products", "labels", "amounts",
                                    "hidden", "inputs", "tabs", "monthWords", "dayWords", "frames",
                                    "daySelect", "expanded", "linked", "menus", "options", "native", "trigger"]
+    private static let balanceCounters = ["links", "hidden", "tabs", "labels", "amounts", "truncated", "details", "exact",
+                                          "targets", "hover", "tooltips", "linked", "tips"]
+    private let balance: Bool
     private let counts: [Int]
 
     init(_ raw: [String:Any] = [:], phase override: Phase? = nil) {
         phase = override ?? Phase(rawValue: raw["phase"] as? String ?? "") ?? .unknown
-        counts = Self.counters.map { key in
+        balance = raw["balancePage"] as? Bool == true
+        counts = (balance ? Self.balanceCounters : Self.counters).map { key in
             min(2, max(0, raw[key] as? Int ?? 0))
         }
     }
 
     var summary: String {
-        return phase.rawValue + " " + zip(Self.counters, counts).map { name, value in
+        return phase.rawValue + " " + zip(balance ? Self.balanceCounters : Self.counters, counts).map { name, value in
             name + "=" + (value == 2 ? "2+" : String(value))
         }.joined(separator: " ")
     }
 
     var hint: String {
+        if balance {
+            switch phase {
+            case .origin, .route: return "官网未进入余额页"
+            case .navigation: return "未找到已登录的账单入口"
+            case .busy: return "官网仍在加载余额"
+            case .label, .amount: return "未能唯一识别完整余额"
+            case .sample: return "余额尚未稳定"
+            default: return "官网余额尚未就绪"
+            }
+        }
         switch phase {
         case .origin, .route: return "官网未进入账单页"
         case .navigation: return "未找到已登录的账单入口"
@@ -102,6 +116,22 @@ struct SiliconPageReading {
     static func isBilling(_ url: URL) -> Bool {
         isConsole(url) && ["/me/bills", "/me/bills/"].contains(url.path)
     }
+    static func isBalance(_ url: URL) -> Bool {
+        isConsole(url) && ["/me/expensebill", "/me/expensebill/"].contains(url.path)
+    }
+    static func currentBalance(_ raw: [String:Any], url: URL?) throws -> Self {
+        let reading = try parse(raw, url: url)
+        guard reading.kind == "balance" else { throw APIProblem(message: "未读取到官网余额，保留上次记录") }
+        return reading
+    }
+
+    // Both engines match the entire balance row. The only capture is the
+    // account balance. Credit, top-ups and truncated display values are not balances.
+    private static let number = #"(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?"#
+    private static let money = #"(?:[¥￥]|CNY|RMB)\s*"#
+    private static let balanceStart = #"(?:账户|当前|可用)?余额\s*[：:]?\s*"#
+    private static let balanceEnd = #"\s*(?:[（(]\s*(?:剩余)?可透支额度\s*[：:]?\s*\#(money)\#(number)\s*[）)])?"#
+    private static let balancePattern = #"^\#(balanceStart)\#(money)(-?\#(number))\#(balanceEnd)$"#
     static func currentMonth(at date: Date = Date()) -> String {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "Asia/Shanghai")!
@@ -117,9 +147,12 @@ struct SiliconPageReading {
         return bill
     }
 
-    static func pageScript(selectMonthly: Bool = false, openMonthly: Bool = true) -> String {
+    static func pageScript(selectMonthly: Bool = false, openMonthly: Bool = true,
+                           hoverBalance: Bool = false, expectNewTooltip: Bool = false) -> String {
         let selection = selectMonthly ? "true" : "false"
         let opening = selectMonthly && openMonthly ? "true" : "false"
+        let hover = hoverBalance ? "true" : "false"
+        let expectTooltip = expectNewTooltip ? "true" : "false"
         return #"""
         (() => {
             const result = {authenticated:false, values:[], selectedMonthly:false};
@@ -128,6 +161,7 @@ struct SiliconPageReading {
                 return done('origin');
             const path = location.pathname.replace(/\/$/, '');
             if (!['/me/bills','/me/expensebill'].includes(path)) return done('route');
+            result.balancePage = path === '/me/expensebill';
             const all = (selector, root = document) => [...root.querySelectorAll(selector)];
             const visible = e => e?.getClientRects().length > 0 && getComputedStyle(e).visibility === 'visible';
             const text = e => (e?.innerText || '').replace(/\s+/g, ' ').trim();
@@ -137,9 +171,80 @@ struct SiliconPageReading {
             // A collapsed sidebar can still contain the authenticated navigation link.
             result.authenticated = links.some(e => visible(e) || e.closest('nav,aside,[role="navigation"],[role="menu"]'));
             if (!result.authenticated) return done('navigation');
-            if (path === '/me/expensebill') {
-                result.values = all('[role="tab"]').filter(e => visible(e) && /^余额\s*¥/.test(text(e)))
-                    .map(e => ({kind:'balance',text:text(e)}));
+            if (result.balancePage) {
+                if (document.readyState === 'loading') return done('busy');
+                const tabs = all('[role="tab"]').filter(visible);
+                result.tabs = tabs.length;
+                result.hidden = document.hidden ? 1 : 0;
+                if (all('[aria-busy="true"],[role="progressbar"],.ant-spin-spinning,.arco-spin-loading,.ant-skeleton').some(visible))
+                    return done('busy');
+                const headed = /^(?:账户|当前|可用)?余额(?=$|\s|[：:¥￥]|CNY|RMB)/;
+                const rows = tabs.filter(e => headed.test(text(e)));
+                // Outside tabs, accept only a complete inline row or an
+                // exact label whose immediate parent is the complete row.
+                const hits = all('span,div,p,dt,strong,label,li,dd,section').filter(e =>
+                    e.childElementCount < 6 && headed.test(e.textContent.trim()) && visible(e) && headed.test(text(e))
+                    && !e.closest('[role="tab"],nav,aside,table,[role="table"],[role="row"],button,a')
+                    && !tabs.some(tab => e.contains(tab)));
+                for (const e of hits.filter(e => !hits.some(other => other !== e && e.contains(other)))) {
+                    rows.push(/^\#(balanceStart)$/.test(text(e)) && visible(e.parentElement) ? e.parentElement : e);
+                }
+                result.labels = rows.length;
+                if (rows.length !== 1) return done('label');
+                const row = rows[0], display = text(row);
+                const full = /\#(balancePattern)/;
+                const clipped = /^\#(balanceStart)\#(money)(-?\#(number))(?:…|\.\.\.)\#(balanceEnd)$/.exec(display);
+                let value = full.exec(display)?.[1];
+                result.truncated = clipped ? 1 : 0;
+                if (clipped) {
+                    // Match the clipped balance inside its own row. Never hover
+                    // a tab, credit, link, form control or top-up option.
+                    const piece = /^(?:\#(balanceStart))?(?:\#(money))?(-?\#(number))(?:…|\.\.\.)$/;
+                    const parts = all('span,div,strong,b,em,p,small,i,output',row).filter(e =>
+                        visible(e) && piece.exec(text(e))?.[1] === clipped[1]
+                        && !e.closest('a,button,input,select,textarea,[role="button"],[aria-hidden="true"]'));
+                    const targets = parts.filter(e => !parts.some(other => e !== other && e.contains(other)));
+                    result.targets = targets.length;
+                    parts.push(row);
+                    const details = parts.flatMap(e => ['title','aria-label'].map(k => e.getAttribute(k)?.trim())).filter(Boolean);
+                    result.details = details.length;
+                    // Keep no page state. The caller allows an unlinked tip only
+                    // after a hover with no visible pre-existing tooltip.
+                    const selector = '[role="tooltip"],.ant-tooltip-inner,.arco-tooltip-content,.el-popper.is-dark,.semi-tooltip-content';
+                    const popups = all(selector).filter(e => visible(e)
+                        && !e.closest('[aria-hidden="true"],.ant-tooltip-hidden,.arco-trigger-popup-hidden'));
+                    const tips = popups.filter(e => !popups.some(other => e !== other && e.contains(other)));
+                    const ids = parts.flatMap(e => ['aria-describedby','aria-controls'].flatMap(k =>
+                        (e.getAttribute(k) || '').split(/\s+/).filter(Boolean)));
+                    const linked = tips.filter(e => ids.some(id => {
+                        const ref = document.getElementById(id);
+                        return ref && (ref === e || (ref.matches(selector) && ref.contains(e)));
+                    }));
+                    result.tooltips = tips.length;
+                    result.linked = linked.length;
+                    const usable = linked.length === 1 ? linked
+                        : (!linked.length && \#(expectTooltip) && tips.length === 1 ? tips : []);
+                    result.tips = usable.length;
+                    const complete = [...details, ...usable.map(text)].map(t => full.exec(t)?.[1]
+                        || /^(?:\#(balanceStart))?(?:\#(money))?(-?\#(number))$/.exec(t)?.[1]).filter(Boolean);
+                    const unique = [...new Set(complete.map(v => v.replace(/,/g,'')))];
+                    const prefix = clipped[1].replace(/,/g,'');
+                    result.exact = unique.length;
+                    if (unique.length === 1 && unique[0].startsWith(prefix)
+                        && (prefix.includes('.') || unique[0].startsWith(prefix + '.')) && unique[0].length > prefix.length)
+                        value = unique[0];
+                    if (!value && \#(hover) && !\#(expectTooltip) && targets.length === 1 && !linked.length) {
+                        const target = targets[0], box = target.getBoundingClientRect();
+                        const point = {clientX:box.left + box.width/2,clientY:box.top + box.height/2,cancelable:true};
+                        target.dispatchEvent(new MouseEvent('mouseover',{...point,bubbles:true}));
+                        target.dispatchEvent(new MouseEvent('mouseenter',point));
+                        result.hoveredBalance = true;
+                        result.hover = 1;
+                    }
+                }
+                result.amounts = value ? 1 : 0;
+                if (!value) return done('amount');
+                result.values = [{kind:'balance',text:'余额 ¥' + value}];
                 return done('sample');
             }
             const months = all('input[placeholder="选择月份"],input[placeholder="请选择月份"],input[aria-label="选择月份"],input[aria-label="请选择月份"],input[type="month"],.ant-picker-month input,.arco-picker-month input')
@@ -278,8 +383,8 @@ struct SiliconPageReading {
               let rows = raw["values"] as? [[String:Any]], rows.count == 1,
               let row = rows.first, let kind = row["kind"] as? String, let text = row["text"] as? String else { throw APIProblem(message: "页面尚未就绪或字段不唯一，保留缓存") }
         let pattern: String; let period: String?
-        if kind == "balance", ["/me/expensebill", "/me/expensebill/"].contains(url.path) {
-            pattern = #"^余额\s*¥\s*(-?[0-9]+(?:\.[0-9]+)?)(?:…|\.\.\.)?\s*[（(]剩余可透支额度\s*¥\s*[0-9]+(?:\.[0-9]+)?[）)]$"#
+        if kind == "balance", isBalance(url) {
+            pattern = balancePattern
             period = nil
         } else if kind == "monthly", isBilling(url), row["unfiltered"] as? Bool == true,
                   let month = row["period"] as? String, month.range(of: #"^20[0-9]{2}-(?:0[1-9]|1[0-2])$"#, options: .regularExpression) != nil {

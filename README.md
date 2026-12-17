@@ -2,7 +2,12 @@
 
 在一个 Mac 菜单栏应用中管理七张桌面卡片。可单开一张，也可以任意组合，重启后恢复上次选择。
 
-**[下载桌面工具箱统一版 2.0.6](https://github.com/SOSO-245/mac-desktop-widgets/releases/download/v2026.12.17-unified/desktop-suite-macos.zip)**　适用于 Apple Silicon 和 macOS 14 或更高版本。
+**[下载桌面工具箱统一版 2.0.7](https://github.com/SOSO-245/mac-desktop-widgets/releases/download/v2026.12.17-unified-r2/desktop-suite-macos.zip)**　适用于 Apple Silicon 和 macOS 14 或更高版本。
+
+## 2.0.7 新变化
+
+- 家庭概览和 Mac 实时监测的小动物围绕当前采样点游动，读数不变时水波也会起伏。系统负责合成图层，卡片被完全遮挡时暂停。动画不增加传感器或家庭服务的采集频率。
+- API 用量自动读取硅基流动余额和当月账单。官网缩略金额会再核对完整提示，读数不明确时保留上次记录。余额和账单可以分别更新。
 
 ## 第一次使用
 
@@ -26,6 +31,6 @@
 
 ## 维护与反馈
 
-统一版由一个进程托管卡片。跨卡片的天气、生日提示和动画坐标在内存传递。关闭卡片会停止相应采集，设置和必要的业务缓存保存在本机。硅基流动账单依赖官网登录状态，无法确认本月金额时保留原记录并显示状态。
+统一版由一个进程托管卡片。跨卡片的天气、生日提示和动画坐标在内存传递。关闭卡片会停止相应采集，设置和必要的业务缓存保存在本机。硅基流动的余额和账单依赖官网登录状态。请在 API 设置中打开「登录与账单」并保存登录。
 
 [更新说明](docs/UPDATES.md) · [构建与测试](docs/BUILD.md) · [数据与权限](docs/PRIVACY.md) · [变更记录](CHANGELOG.md) · [第三方许可](THIRD-PARTY-NOTICES.md)

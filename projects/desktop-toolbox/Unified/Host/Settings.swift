@@ -68,7 +68,7 @@ import DeskCore
             VStack(alignment:.leading,spacing:16) {
                 HStack {
                     Toggle("轻量模式", isOn:option(\.lightweight)).toggleStyle(.switch)
-                    Text("暂停持续动画，降低采样和菜单刷新频率").foregroundStyle(.secondary).font(.callout)
+                    Text("保留可见卡片的水面动画，降低采样和菜单刷新频率").foregroundStyle(.secondary).font(.callout)
                     Spacer()
                 }
                 GroupBox {

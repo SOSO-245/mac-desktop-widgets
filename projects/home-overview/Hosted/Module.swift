@@ -186,7 +186,7 @@ private struct HomeOptions: View {
                 }.pickerStyle(.segmented)
                 Toggle("水面动画", isOn: $animate)
                 if home.context.lightweight {
-                    Text("轻量模式下，水面位置随新读数更新，暂停持续动画。")
+                    Text("开启水面动画后，角色会在读数附近游动。仅在卡片可见时播放，游动和水波不增加采集频率。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }

@@ -120,20 +120,32 @@ public struct DeskWeather: Equatable {
 }
 
 private enum EconomyKey: EnvironmentKey { static let defaultValue = true }
+private enum PreviewKey: EnvironmentKey { static let defaultValue = false }
 public extension EnvironmentValues {
+    var deskPreview: Bool {
+        get { self[PreviewKey.self] }
+        set { self[PreviewKey.self] = newValue }
+    }
     var deskEconomy: Bool {
         get { self[EconomyKey.self] }
         set { self[EconomyKey.self] = newValue }
     }
 }
 
-/// In economy mode do not create a periodic animation schedule at all.
-/// Host model changes (new data or user actions) still update the drawing.
+/// Only short interactions and special water effects need a Canvas timeline.
 public struct DeskSchedule {
     let interval: Double
     let paused: Bool
+    private let water: Bool
     public static func animation(minimumInterval: Double, paused: Bool = false) -> Self {
-        Self(interval: minimumInterval, paused: paused)
+        Self(interval: minimumInterval, paused: paused, water: false)
+    }
+    public static func water(paused: Bool) -> Self {
+        Self(interval: 1/30.0, paused: paused, water: true)
+    }
+    public func drawingInterval(economy: Bool) -> Double? {
+        guard !paused, !economy || water else { return nil }
+        return water ? interval : max(interval, 1/15.0)
     }
 }
 public struct DeskFrame { public let date: Date }
@@ -146,12 +158,42 @@ public struct DeskAnimationTimeline<Content: View>: View {
         self.builder = content
     }
     public var body: some View {
-        if economy || schedule.paused {
-            builder(DeskFrame(date: Date()))
-        } else {
-            ToolboxKit.CardAnimationTimeline(.animation(minimumInterval: max(schedule.interval, 1/15.0))) { tick in
+        if let interval = schedule.drawingInterval(economy: economy) {
+            ToolboxKit.CardAnimationTimeline(.animation(minimumInterval: interval)) { tick in
                 builder(DeskFrame(date: tick.date))
             }
+        } else {
+            builder(DeskFrame(date: Date()))
         }
+    }
+}
+
+/// Pure drawing coordinates. Neither the meter nor the water gradient uses this offset.
+public enum DeskWaterMotion {
+    public static func swim(anchor: Double, previousAnchor: Double, width: Double, time: Double,
+                            reversed: Bool) -> (position: Double, facing: Double) {
+        guard width > 40, width.isFinite, time.isFinite, anchor.isFinite, previousAnchor.isFinite else {
+            return (0.5, 1)
+        }
+        let radius = min(10, width * 0.055)
+        func x(_ ratio: Double, _ t: Double) -> Double {
+            let center = min(width - 20, max(20, ratio * width))
+            // Move both turning points inwards near a wall. Clamping a sine directly
+            // would leave the duck pinned to the edge for half of each cycle.
+            let left = max(20, center - radius), right = min(width - 20, center + radius)
+            let phase = t * (2 * .pi / 6.4) + (reversed ? .pi : 0)
+            return (left + right + (right - left) * sin(phase)) / 2
+        }
+        let current = x(anchor, time)
+        return (current / width, current >= x(previousAnchor, time - lookback) ? 1 : -1)
+    }
+    public static let lookback = 1/15.0
+
+    /// A short, expanding wake with a smooth falloff, confined to the top wave.
+    public static func ripple(distance: Double, time: Double) -> Double {
+        let d = abs(distance)
+        guard d < 28, time != 0 else { return 0 }
+        let envelope = 1 - d * d / (28 * 28)
+        return 0.8 * envelope * envelope * sin(d * 0.44 - time * 4.2)
     }
 }

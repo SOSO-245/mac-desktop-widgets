@@ -67,10 +67,20 @@ import WebKit
     #endif
     static let account = "siliconflow.web.session.v1"
     private static let console = URL(string: "https://cloud.siliconflow.cn/")!
-    private static let billing = URL(string: "https://cloud.siliconflow.cn/me/bills")!
+    private enum ReadingTarget: String, CaseIterable {
+        case balance, bill
+        var title: String { self == .balance ? "余额" : "本月账单" }
+        var url: URL {
+            let path = self == .balance ? "/me/expensebill" : "/me/bills"
+            return URL(string: "https://cloud.siliconflow.cn" + path)!
+        }
+        func accepts(_ url: URL) -> Bool {
+            self == .balance ? SiliconPageReading.isBalance(url) : SiliconPageReading.isBilling(url)
+        }
+    }
     static let hosts: Set<String> = ["cloud.siliconflow.cn", "account.siliconflow.cn"]
     @Published var status = "请在官方页面登录后点击“保存登录”。"
-    @Published private(set) var billingStatus = "保存登录后自动同步本月账单。"
+    @Published private(set) var billingStatus = "保存登录后自动同步余额和本月账单。"
     @Published private(set) var syncingBill = false
     @Published var remember = true
     @Published private(set) var hasSavedSession = false
@@ -83,6 +93,13 @@ import WebKit
     private var retryTask: Task<Void, Never>?
     private var billingWebView: WKWebView?
     private var billingLoadFailed = false
+    private var activeTarget: ReadingTarget?
+    private var summaries: [ReadingTarget: String] = [:]
+
+    private func setSummary(_ target: ReadingTarget, _ detail: String) {
+        summaries[target] = target.title + detail
+        billingStatus = ReadingTarget.allCases.compactMap { summaries[$0] }.joined(separator: "  ·  ")
+    }
     private var lastAttempt: Date?
     private var lastAttemptMonth: String?
     @Published private(set) var needsLogin = false
@@ -105,9 +122,9 @@ import WebKit
         case started, loaded, home, retried, probe, timeout, failed, auth, ok, paused, noSession
     }
 
-    private static func report(_ stage: BillStage, _ probe: SiliconBillProbe? = nil) {
+    private func report(_ stage: BillStage, _ probe: SiliconBillProbe? = nil) {
         guard CommandLine.arguments.contains("--report-ready") else { return }
-        print("silicon-bill " + stage.rawValue + (probe.map { " " + $0.summary } ?? ""))
+        print("silicon-" + (activeTarget?.rawValue ?? "sync") + " " + stage.rawValue + (probe.map { " " + $0.summary } ?? ""))
         fflush(stdout)
     }
     func show() {
@@ -223,15 +240,26 @@ import WebKit
                 #if UNIFIED_DESK
                 accessChanged?(.ready)
                 #endif
-                status = "已保存登录，正在同步本月账单。"
+                status = "已保存登录，正在同步余额和本月账单。"
                 syncCurrentBill(force: true)
             } catch { status = "登录保存失败，请检查钥匙串授权。" }
         }
     }
 
-    func syncCurrentBill(force: Bool = false, retry: Bool = false) {
+    func syncCurrentBill(force: Bool = false) {
+        startSync(force: force, targets: ReadingTarget.allCases, retry: false)
+    }
+
+    private func releaseReader() {
+        billingWebView?.navigationDelegate = nil
+        billingWebView?.stopLoading()
+        billingWebView = nil
+        activeTarget = nil
+    }
+
+    private func startSync(force: Bool, targets: [ReadingTarget], retry: Bool) {
         guard billingTask == nil else { return }
-        guard !needsLogin else { Self.report(.paused); return }
+        guard !needsLogin else { report(.paused); return }
         let now = Date()
         let month = SiliconPageReading.currentMonth(at: now)
         if !force, lastAttemptMonth == month, let lastAttempt,
@@ -243,47 +271,61 @@ import WebKit
             guard let self, !Task.isCancelled, self.revision == token else { return }
             defer {
                 if token == revision {
-                    billingWebView?.stopLoading()
-                    billingWebView = nil
+                    releaseReader()
                     billingTask = nil
                     syncingBill = false
                 }
             }
             let restored = await restoreSession()
             guard !Task.isCancelled, token == revision else { return }
-            guard restored else { Self.report(needsLogin ? .paused : .noSession); return }
-            Self.report(retry ? .retried : .started)
-            lastAttempt = now
-            lastAttemptMonth = month
+            guard restored else { report(needsLogin ? .paused : .noSession); return }
+            if !retry {
+                lastAttempt = now
+                lastAttemptMonth = month
+                summaries.removeAll()
+            }
             syncingBill = true
-            billingStatus = "正在同步本月账单…"
-            let configuration = WKWebViewConfiguration()
-            configuration.websiteDataStore = dataStore
-            // Only the bounded bill reader runs detached. Keep page hydration
-            // and layout active while it is alive, then release the entire view.
-            configuration.preferences.inactiveSchedulingPolicy = .none
-            let page = WKWebView(frame: NSRect(x: 0, y: 0, width: 1360, height: 920), configuration: configuration)
-            billingLoadFailed = false
-            page.navigationDelegate = self
-            billingWebView = page
-            page.load(URLRequest(url: Self.billing, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20))
-            let shouldRetry = await readCurrentBill(from: page, token: token)
-            guard shouldRetry, !retry, !Task.isCancelled, !needsLogin, token == revision else { return }
+            var failed = [ReadingTarget]()
+            // Read each page separately. Never keep two bill readers alive,
+            // navigate the user's login window, or retry an already successful page.
+            for target in targets {
+                guard !Task.isCancelled, !needsLogin, revision == token else { return }
+                activeTarget = target
+                report(retry ? .retried : .started)
+                setSummary(target, "同步中…")
+                let shouldRetry = await read(target, token: token)
+                guard !Task.isCancelled, token == revision else { return }
+                releaseReader()
+                if needsLogin { return }
+                if shouldRetry { failed.append(target) }
+            }
+            guard !failed.isEmpty, !retry, !Task.isCancelled, !needsLogin, token == revision else { return }
             // Release this WebKit page before retrying. A manual sync, logout
             // or card shutdown cancels the single pending retry.
             billingStatus += " 稍后自动重试一次。"
-            retryTask = Task { [weak self] in
+            retryTask = Task { [weak self, failed] in
                 try? await Task.sleep(for: .seconds(20))
                 guard !Task.isCancelled, let self, token == self.revision, !self.needsLogin else { return }
                 self.retryTask = nil
-                self.syncCurrentBill(force: true, retry: true)
+                self.startSync(force: true, targets: failed, retry: true)
             }
         }
     }
 
-    private func readCurrentBill(from page: WKWebView, token: Int) async -> Bool {
+    private func read(_ target: ReadingTarget, token: Int) async -> Bool {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = dataStore
+        configuration.preferences.inactiveSchedulingPolicy = .none
+        let page = WKWebView(frame: NSRect(x: 0, y: 0, width: 1360, height: 920), configuration: configuration)
+        billingLoadFailed = false
+        page.navigationDelegate = self
+        billingWebView = page
+        page.load(URLRequest(url: target.url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20))
         var check = SiliconBillCheck()
         var previous: SiliconBillProbe?
+        var hovered = false
+        var expectNewTooltip = false
+        var lastPage: URL?
         #if UNIFIED_DESK
         var loginCheck = LoginCheck()
         #endif
@@ -291,67 +333,88 @@ import WebKit
             try? await Task.sleep(for: .seconds(1))
             guard !Task.isCancelled, token == revision else { return false }
             if billingLoadFailed {
-                billingStatus = "账单网页暂时加载失败，保留上次记录。"
-                Self.report(.failed)
+                setSummary(target, "网页加载失败，保留上次记录")
+                report(.failed)
                 return true
             }
             #if UNIFIED_DESK
             if loginCheck.confirmed(page.url, loading: page.isLoading) {
                 requireLogin()
-                Self.report(.auth)
+                report(.auth)
                 return false
             }
             #endif
-            guard !page.isLoading, let url = page.url else {
+            // A slow auxiliary resource can keep isLoading true even after
+            // the balance tab is interactive. The script independently checks
+            // origin, route, DOM readiness, busy state and account navigation.
+            guard let url = page.url, !page.isLoading || (target == .balance && target.accepts(url)) else {
                 _ = check.confirms(nil)
+                lastPage = nil
                 continue
             }
             #if !UNIFIED_DESK
             if url.host == "account.siliconflow.cn" || url.path.hasPrefix("/login") {
                 needsLogin = true
                 billingStatus = "登录已过期，请重新登录并保存。"
-                Self.report(.auth)
+                report(.auth)
                 return false
             }
             #endif
+            if lastPage != url {
+                hovered = false
+                expectNewTooltip = false
+                lastPage = url
+                _ = check.confirms(nil)
+            }
             if check.reenterIfHome(url) {
-                Self.report(.home)
-                page.load(URLRequest(url: Self.billing, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20))
+                report(.home)
+                page.load(URLRequest(url: target.url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20))
                 continue
             }
             var probe = SiliconBillProbe(phase: .route)
             var bill: SiliconPageReading?
-            if SiliconPageReading.isBilling(url) {
-                let script = SiliconPageReading.pageScript(selectMonthly: check.maySelect(at: tick),
-                                                           openMonthly: check.mayOpen(at: tick))
+            if target.accepts(url) {
+                let script = SiliconPageReading.pageScript(selectMonthly: target == .bill && check.maySelect(at: tick),
+                                                           openMonthly: target == .bill && check.mayOpen(at: tick),
+                                                           hoverBalance: target == .balance && !hovered,
+                                                           expectNewTooltip: expectNewTooltip)
                 let response = try? await page.evaluateJavaScript(script)
                 guard !Task.isCancelled, token == revision else { return false }
-                if let raw = response as? [String:Any], page.url == url, !page.isLoading {
+                if let raw = response as? [String:Any], page.url == url, !page.isLoading || target == .balance {
                     probe = SiliconBillProbe(raw)
                     if raw["openedMonthly"] as? Bool == true { check.opened(at: tick) }
                     if raw["selectedMonthly"] as? Bool == true { check.selected(at: tick) }
-                    bill = try? SiliconPageReading.currentBill(raw, url: url)
+                    if target == .balance {
+                        if raw["hoveredBalance"] as? Bool == true {
+                            hovered = true
+                            expectNewTooltip = (raw["tooltips"] as? Int) == 0
+                        }
+                        bill = try? SiliconPageReading.currentBalance(raw, url: url)
+                    } else {
+                        bill = try? SiliconPageReading.currentBill(raw, url: url)
+                    }
                     if bill == nil, probe.phase == .sample {
                         let valid = try? SiliconPageReading.parse(raw, url: url)
-                        probe = SiliconBillProbe(raw, phase: valid == nil ? .amount : .wrongMonth)
+                        probe = SiliconBillProbe(raw, phase: valid == nil || target == .balance ? .amount : .wrongMonth)
                     }
                 } else {
                     probe = SiliconBillProbe(phase: .script)
                 }
             }
             if probe != previous {
-                Self.report(.probe, probe)
+                report(.probe, probe)
                 previous = probe
             }
             if check.confirms(bill), let bill {
                 onReading?(bill)
-                billingStatus = "本月账单已同步 · " + Date().formatted(date: .omitted, time: .shortened)
-                Self.report(.ok)
+                setSummary(target, "已同步 " + Date().formatted(date: .omitted, time: .shortened))
+                report(.ok)
                 return false
             }
         }
-        billingStatus = (previous?.hint ?? "账单加载超时") + "，保留上次记录。"
-        Self.report(.timeout, previous)
+        let detail = target == .balance ? "未取得唯一完整的余额" : (previous?.hint ?? "账单加载超时")
+        setSummary(target, "未更新（" + detail + "），保留上次记录")
+        report(.timeout, previous)
         return true
     }
 
@@ -363,8 +426,8 @@ import WebKit
         billingTask = nil
         retryTask?.cancel()
         retryTask = nil
-        billingWebView?.stopLoading()
-        billingWebView = nil
+        releaseReader()
+        summaries.removeAll()
         syncingBill = false
         needsLogin = false
         lastAttempt = nil
@@ -416,7 +479,7 @@ import WebKit
         web = WKWebView(frame: .zero, configuration: c); web.navigationDelegate = self; web.uiDelegate = self
         window?.contentView = NSHostingView(rootView: SiliconLoginPage(model: self))
         let token = revision
-        billingStatus = "保存登录后自动同步本月账单。"
+        billingStatus = "保存登录后自动同步余额和本月账单。"
         Task {
             await oldStore.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
             guard token == revision else { return }
@@ -447,7 +510,7 @@ import WebKit
         if (error as NSError).code != NSURLErrorCancelled { navigationFailed(webView) }
     }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        if webView === billingWebView { Self.report(.loaded) }
+        if webView === billingWebView { report(.loaded) }
     }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         if (error as NSError).code != NSURLErrorCancelled { navigationFailed(webView) }
@@ -466,13 +529,13 @@ private struct SiliconLoginPage: View {
                 Spacer()
                 Toggle("记住登录（本机钥匙串）", isOn: $model.remember).toggleStyle(.checkbox)
                 Button("保存登录") { model.saveLogin() }
-                Button("同步本月账单") { model.syncCurrentBill(force: true) }.disabled(!model.canSyncBill)
+                Button("同步余额和本月账单") { model.syncCurrentBill(force: true) }.disabled(!model.canSyncBill)
                 Button("缓存当前账单") { model.capture() }
                 Button("退出并清除登录") { model.forget() }
             }
             Text(model.status).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
             Text(model.billingStatus).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
-            Text("应用运行时约每 30 分钟同步本月账单。读取余额或其他月份时，可用“缓存当前账单”。").font(.caption).foregroundStyle(.secondary)
+            Text("应用运行时约每 30 分钟同步余额和本月账单。手动核对余额或其他月份时，可用“缓存当前账单”。").font(.caption).foregroundStyle(.secondary)
             SiliconWebView(web: model.web)
         }.padding(14).frame(minWidth: 800, minHeight: 600)
     }

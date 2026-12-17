@@ -11,18 +11,18 @@ import ImageIO
 #endif
 enum DuckSprite {
  #if UNIFIED_DESK
- // Presented at 24–38 points. Decode only the current skin, at most 128 pixels.
+ // Presented at 24–38 points. Decode only the current skin, at most 144 pixels.
  static let images = Sprites()
  final class Sprites {
   private let cache = NSCache<NSString, NSImage>()
-  init() { cache.countLimit = 4; cache.totalCostLimit = 256 * 1024 }
+  init() { cache.countLimit = 4; cache.totalCostLimit = 384 * 1024 }
   subscript(_ name: String) -> NSImage? {
    if let cached = cache.object(forKey: name as NSString) { return cached }
    guard let url = Bundle.main.url(forResource: name, withExtension: "png"),
          let source = CGImageSourceCreateWithURL(url as CFURL, nil),
          let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceThumbnailMaxPixelSize: 128,
+            kCGImageSourceThumbnailMaxPixelSize: 144,
             kCGImageSourceShouldCacheImmediately: true
          ] as CFDictionary) else { return nil }
    let image = NSImage(cgImage: thumbnail, size: .zero)
@@ -48,12 +48,13 @@ struct DuckMotion {
     var from = 0.5
     var target = 0.5
     struct Pose { var position:Double; var bounce=0.0; var depth=0.0; var opacity=1.0; var facing=1.0; var pitch=0.0 }
-    func pose(at time:TimeInterval,share:Double)->Pose {
+    func pose(at time:TimeInterval,share:Double,facing:Double=1)->Pose {
         let age=time-began
-        guard age>=0 else { return Pose(position:share) }
+        guard age>=0 else { return Pose(position:share,facing:facing) }
         if action == .bob {
-            guard age<1.1 else{return Pose(position:share)}
-            return Pose(position:from,bounce:sin(age * .pi * 8) * 3.8 * pow(1-age/1.1,1.3))
+            guard age<1.1 else{return Pose(position:share,facing:facing)}
+            let u=age/1.1
+            return Pose(position:from+(share-from)*u*u*(3-2*u),bounce:sin(age * .pi * 8) * 3.8 * pow(1-u,1.3),facing:facing)
         }
         let swim=0.8+abs(target-from)*1.6
         func ease(_ v:Double)->Double {let t=max(0,min(1,v));return t*t*(3-2*t)}
@@ -68,7 +69,7 @@ struct DuckMotion {
             return Pose(position:target,depth:depth*26,opacity:max(0,1-depth*1.5),facing:target>=from ? 1:-1,pitch:pitch * .pi/2)
         }
         if age<swim+3.8 {return Pose(position:target+(share-target)*ease((age-swim-1.8)/2),facing:share>=target ? 1:-1)}
-        return Pose(position:share)
+        return Pose(position:share,facing:facing)
     }
     static func shockVisible(age:Double)->Bool { (0..<0.18).contains(age) || (0.36..<0.54).contains(age) }
 }
@@ -89,32 +90,40 @@ struct WaterDuck:View {
    let w=size.width,h=size.height-headroom
    guard w > 1, h >= 24 else { return }
    ctx.translateBy(x:0,y:headroom)
-   let dx=max(20,min(w-20,w*(pose?.position ?? share))),period=Double.pi*2/4
+   let margin=min(w/2,20)
+   let dx=max(margin,min(w-margin,w*(pose?.position ?? share))),period=Double.pi*2/4
    func surface(_ x:Double,_ layer:Int)->Double {
-    23+sin(x/22-time*period+Double(layer)*1.4)*(layer==0 ? 1.7:2.2)+sin(x/11+time*period*0.5)*0.6+Double(layer)*1.1
+    let level=23+sin(x/22-time*period+Double(layer)*1.4)*(layer==0 ? 1.7:2.2)+sin(x/11+time*period*0.5)*0.6+Double(layer)*1.1
+    #if UNIFIED_DESK
+    if layer == 2, abs(x-dx) < 28 { return level + DeskWaterMotion.ripple(distance:x-dx,time:time) }
+    #endif
+    return level
    }
    let trough=Path(roundedRect:CGRect(x:0,y:19,width:w,height:h-19),cornerRadius:6)
    ctx.fill(trough,with:.color(.white.opacity(0.035)))
+   // Keep the gradient centered on the meter, independent of the animated pose.
+   let middle=max(0.09,min(0.91,share))
+   let gradient=Gradient(stops:[
+     .init(color:Color(red:0.65,green:0.34,blue:1),location:0),
+     .init(color:Color(red:0.56,green:0.36,blue:0.98),location:middle-0.08),
+     .init(color:Color(red:0.39,green:0.44,blue:0.97),location:middle),
+     .init(color:Color(red:0.26,green:0.60,blue:1),location:middle+0.08),
+     .init(color:Color(red:0.20,green:0.76,blue:1),location:1)])
    for layer in 0..<3 {
     var wave=Path();wave.move(to:CGPoint(x:0,y:surface(0,layer)))
-    for i in 1...Int(w*2) {let x=Double(i)/2;wave.addLine(to:CGPoint(x:x,y:surface(x,layer)))}
+    // Two-point segments keep the three wave paths inexpensive at desktop sizes.
+    let count=Int(ceil(w / 2))
+    for i in 1...count {let x=min(w,Double(i)*2);wave.addLine(to:CGPoint(x:x,y:surface(x,layer)))}
     var fill=wave;fill.addLine(to:CGPoint(x:w,y:h));fill.addLine(to:CGPoint(x:0,y:h));fill.closeSubpath()
     var water=ctx
     water.clip(to:Path(roundedRect:CGRect(x:0,y:14,width:w,height:h-14),cornerRadius:5))
-    // A single continuous water surface; the duck marks the metered share.
-    let middle=max(0.09,min(0.91,share))
-    let gradient=Gradient(stops:[
-      .init(color:Color(red:0.65,green:0.34,blue:1),location:0),
-      .init(color:Color(red:0.56,green:0.36,blue:0.98),location:middle-0.08),
-      .init(color:Color(red:0.39,green:0.44,blue:0.97),location:middle),
-      .init(color:Color(red:0.26,green:0.60,blue:1),location:middle+0.08),
-      .init(color:Color(red:0.20,green:0.76,blue:1),location:1)])
     water.opacity=[0.22,0.32,0.62][layer]
     water.fill(fill,with:.linearGradient(gradient,startPoint:CGPoint(x:0,y:0),endPoint:CGPoint(x:w,y:0)))
     water.stroke(wave,with:.color(.white.opacity(layer==2 ? 0.45:0.15)),lineWidth:0.55)
    }
    let waterY=surface(dx,2)
-   var wake=Path();wake.addEllipse(in:CGRect(x:dx-12,y:waterY-1,width:25,height:3))
+   let radius=12.5+1.6*sin(time*period*1.5)
+   var wake=Path();wake.addEllipse(in:CGRect(x:dx-radius,y:waterY-1,width:radius*2,height:3))
    ctx.stroke(wake,with:.color(.cyan.opacity(0.22)),lineWidth:0.5)
    var duck=ctx
    if (pose?.depth ?? 0)>0 {duck.clip(to:Path(CGRect(x:0,y:0,width:w,height:waterY+2)))}
@@ -188,7 +197,8 @@ struct PowerWater:View {
  #if UNIFIED_DESK
  @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
  @Environment(\.deskEconomy) private var economy
- private var reduceMotion: Bool { systemReduceMotion || economy }
+ @Environment(\.deskPreview) private var preview
+ private var reduceMotion: Bool { systemReduceMotion || preview }
  #else
  @Environment(\.accessibilityReduceMotion) private var reduceMotion
  #endif
@@ -198,26 +208,97 @@ struct PowerWater:View {
   _progress=State(initialValue:initial)
  }
  private func style(_ now:Date)->DuckWeather.Appearance {(weather ?? DuckWeather()).appearance(at:now,timezone:timezone)}
+ private func pose(at time:Double, uptime:Double, width:Double, current:Double)->DuckMotion.Pose {
+  #if UNIFIED_DESK
+  let previous=progress.value(at:uptime-DeskWaterMotion.lookback)
+  let swim=DeskWaterMotion.swim(anchor:current,previousAnchor:previous,width:width,time:time,reversed:false)
+  return motion.pose(at:time,share:swim.position,facing:swim.facing)
+  #else
+  return motion.pose(at:time,share:current)
+  #endif
+ }
  private func tap(_ point:CGPoint,width:Double) {
   let now=Date(),appearance=style(now)
   guard interactive,appearance != .football,width>24 else{return}
-  let t=now.timeIntervalSinceReferenceDate,current=progress.value(at:ProcessInfo.processInfo.systemUptime),pose=motion.pose(at:t,share:current),x=max(12,min(width-12,width*pose.position))
+  let t=now.timeIntervalSinceReferenceDate,uptime=ProcessInfo.processInfo.systemUptime
+  let current=progress.value(at:uptime)
+  let shown=animated && !reduceMotion ? pose(at:t,uptime:uptime,width:width,current:current).position:share
+  let margin=min(20,width/2),x=max(margin,min(width-margin,width*shown))
   let duckHit=abs(point.x-x)<18 && point.y<30
   if duckHit,appearance == .snow {snowSince=now;cleared=now}
   guard !reduceMotion,animated else{return}
-  motion=DuckMotion(action:duckHit ? .bob:.swim,began:t,from:pose.position,target:max(12/width,min(1-12/width,point.x/width)))
+  motion=DuckMotion(action:duckHit ? .bob:.swim,began:t,from:shown,target:max(margin/width,min(1-margin/width,point.x/width)))
  }
- var body:some View {
-  GeometryReader { proxy in
-   CardAnimationTimeline(.animation(minimumInterval:1.0/30,paused:!animated || reduceMotion)) { timeline in
+ #if UNIFIED_DESK
+ @State private var finishedInteraction = -1e9
+ private var interactionID:Double { max(motion.began,shockAt.timeIntervalSinceReferenceDate) }
+ private func artwork(_ now:Date) -> (NSImage,Double,Double)? {
+  let appearance=style(now)
+  if appearance == .football { return nil }
+  if interactive,BirthdayBadgeSignal.current(at:now),let image=DuckSprite.images["duck-birthday"] {
+   return (image,32,3)
+  }
+  return DuckSprite.image(appearance).map { ($0,24,2) }
+ }
+ #endif
+ #if UNIFIED_DESK
+ private typealias WaterSchedule = DeskSchedule
+ #elseif canImport(ToolboxKit)
+ private typealias WaterSchedule = CardAnimationSchedule
+ #else
+ private typealias WaterSchedule = AnimationTimelineSchedule
+ #endif
+ private func rendered(_ schedule:WaterSchedule, width:Double, paused:Bool) -> some View {
+   CardAnimationTimeline(schedule) { timeline in
     let now=timeline.date,appearance=style(now),t=now.timeIntervalSinceReferenceDate
-    let current=animated && !reduceMotion ? progress.value(at:ProcessInfo.processInfo.systemUptime):share
-    WaterDuck(share:current,time:animated && !reduceMotion ? t:0,birthday:interactive && BirthdayBadgeSignal.current(at:now),style:appearance,
-      pose:appearance == .football || !animated || reduceMotion ? nil:motion.pose(at:t,share:current),
+    let uptime=ProcessInfo.processInfo.systemUptime
+    let current=paused ? share:progress.value(at:uptime)
+    WaterDuck(share:current,time:paused ? 0:t,birthday:interactive && BirthdayBadgeSignal.current(at:now),style:appearance,
+      pose:appearance == .football || paused ? nil:pose(at:t,uptime:uptime,width:width,current:current),
       snow:appearance == .snow ? (interactive ? min(1,max(0,now.timeIntervalSince(snowSince)/90)):0.8):0,
       shock:!reduceMotion && appearance != .football && DuckMotion.shockVisible(age:now.timeIntervalSince(shockAt)),
       clearedAge:cleared.map{now.timeIntervalSince($0)})
    }
+ }
+ var body:some View {
+  GeometryReader { proxy in
+   let paused = !animated || reduceMotion
+   #if UNIFIED_DESK
+   let schedule = DeskSchedule.water(paused:paused)
+   #elseif canImport(ToolboxKit)
+   let schedule = CardAnimationSchedule.animation(minimumInterval:1.0/30,paused:paused)
+   #else
+   let schedule = AnimationTimelineSchedule(minimumInterval:1.0/30,paused:paused)
+   #endif
+   #if UNIFIED_DESK
+   let idleTime = Date()
+   let appearance = style(idleTime)
+   let idle = !paused && finishedInteraction >= interactionID
+   #endif
+   Group {
+    #if UNIFIED_DESK
+    if idle, let item = artwork(idleTime) {
+     DeskWaterSurface(share:share,reversed:false,image:item.0,side:item.1,inset:item.2,
+                      snow:appearance == .snow ? DuckSprite.images["duck-snow"] : nil,
+                      snowSince:snowSince, rain:appearance == .rain)
+      .frame(width:proxy.size.width,height:proxy.size.height+24).offset(y:-24)
+    } else {
+     rendered(schedule, width:proxy.size.width, paused:paused)
+    }
+    #else
+    rendered(schedule, width:proxy.size.width, paused:paused)
+    #endif
+   }
+   #if UNIFIED_DESK
+   .task(id:interactionID) {
+    let id=interactionID
+    guard id > finishedInteraction else { return }
+    let duration = id == motion.began ? (motion.action == .bob ? 1.1 : 4.6 + abs(motion.target-motion.from)*1.6) : 0.56
+    let remaining = max(0,min(duration,id + duration - Date.timeIntervalSinceReferenceDate))
+    try? await Task.sleep(for:.seconds(remaining))
+    if !Task.isCancelled { finishedInteraction=id }
+   }
+   #endif
    .contentShape(Rectangle())
    .gesture(SpatialTapGesture().onEnded{tap($0.location,width:proxy.size.width)},including:interactive ? .all:.none)
    .onContinuousHover { phase in
@@ -233,7 +314,7 @@ struct PowerWater:View {
   }
   #if UNIFIED_DESK
   .onReceive(DeskSignals.shared.impacts) { point in
-   guard interactive, animated, !reduceMotion, DuckImpact.contains(point, in: waterScreen),
+   guard interactive, animated, !reduceMotion, !economy, DuckImpact.contains(point, in: waterScreen),
          Date().timeIntervalSince(shockAt) > 1.2 else { return }
    shockAt = Date()
   }

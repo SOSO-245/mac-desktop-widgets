@@ -2,7 +2,7 @@
 
 [桌面工具箱统一版](../../README.md) · [构建与测试](../../docs/BUILD.md) · [变更记录](../../CHANGELOG.md)
 
-在 Mac 桌面查看 OpenAI 本期费用、Gemini 赠金与预付余额、DeepSeek 余额和硅基流动账单。底部用紫色和橙色并列展示 OpenAI 与 Gemini 的 Token 用量。每个平台都可以单独配置。
+在 Mac 桌面查看 OpenAI 本期费用、Gemini 赠金与预付余额、DeepSeek 余额，以及硅基流动余额和本月账单。底部用紫色和橙色并列展示 OpenAI 与 Gemini 的 Token 用量。每个平台都可以单独配置。
 
 <p>
   <img src="Assets/Previews/gemini-sample.png" width="344" alt="模拟数据，Gemini 赠金和预付余额分别显示，底部是双色 Token 柱状图">
@@ -17,7 +17,13 @@
 
 在桌面排列中启用 API 用量，然后进入「AI 与 API 用量」。首次迁移请重新连接所需服务。公开统一版使用单独的钥匙串服务及本机缓存目录，按服务选择是否在启动时恢复授权。
 
-硅基流动需先在「登录与账单」中登录并保存。本月账单和余额分别保留，登录失效请重新登录。仅在当前月份、未筛选产品且金额稳定时同步本月账单。缺少结果时保留旧记录并显示状态。
+### 硅基流动国内站
+
+统一版 2.0.6 只自动同步本月账单。从 2.0.7 起，余额和本月账单分别自动读取。在「登录与账单」中完成官网登录，勾选「记住登录」并点击「保存登录」。卡片运行期间约每 30 分钟同步一次。也可点击「同步余额和本月账单」立即刷新，或用「缓存当前账单」手动读取官网当前页面。
+
+- **余额**只取官网同源余额页中唯一、完整的账户余额。网页用省略号截短数字时，卡片会核对该余额行或唯一关联提示框中的完整值。数值前缀必须与页面已显示的部分一致。透支额度和充值金额不计入余额。
+- **本月账单**按北京时间核对月份，只读取未筛选产品且金额唯一的本月账单。手动缓存其他月份不会覆盖本月数据。
+- 每项读数都要连续两次一致才更新。页面加载失败或超时，只对失败项重试一次。卡片保留上次有效读数，设置中可分别查看缓存时间。没有读数时显示未读到，不补零。登录过期后，请重新登录并保存。
 
 ## 首次连接 Google
 
@@ -53,7 +59,7 @@
 | --- | --- |
 | OpenAI | 用组织 Admin Key 分别读取[费用](https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/usage/methods/costs)和 [Responses / Chat Completions 用量](https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/usage/methods/completions)。输入 Token 已含缓存。可自定义 UTC 统计周期和到账额度，「估算余」按手动额度减本期费用计算。 |
 | DeepSeek | 用普通 API Key 查询[账户余额](https://api-docs.deepseek.com/api/get-user-balance/)，按币种分列，历史用量请到官网查看。 |
-| 硅基流动国内站 | 在应用的官网登录窗口登录并保存会话。余额可手动缓存，应用启动及运行期间约每 30 分钟核对北京时间的本月账单。 |
+| 硅基流动国内站 | 保存官网登录后分别自动同步余额和本月账单，保留手动缓存。详见[同步与核对方式](#硅基流动国内站)。 |
 
 ## 数据与构建
 
