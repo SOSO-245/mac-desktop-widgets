@@ -555,9 +555,8 @@ enum OverviewParser {
         }
         if result.history.isEmpty, details.historyIssue != nil { result.historyNote = "暂无有效历史 · 请检查 HA 历史记录" }
 
-        let formatter = DateFormatter(); formatter.locale = Locale(identifier: "zh_CN")
-        formatter.timeZone = calendar().timeZone; formatter.dateFormat = "M月d日 EEEE"
-        result.dateText = formatter.string(from: now)
+        let zone = calendar().timeZone
+        result.dateText = HomeDateStyle.weekday.text(now, in: zone)
         let allValues = totals + [result.temperature, result.humidity, result.pm25, result.cpu, result.memory,
                                  result.garageEnergyToday, result.garageCostToday, result.garageEnergyMonth, result.garageCostMonth,
                                  result.outdoorTemperature, result.windSpeed, result.carBattery, result.chargeTarget, result.carRange,
@@ -566,8 +565,7 @@ enum OverviewParser {
         result.state = anyValue ? allValues.contains(where: { $0 == nil }) ? .partial : .normal : .stale
         let updated = [liveCore.receivedAt, details.lastSuccessAt].compactMap { $0 }.filter { isFresh($0, now: now, maximumAge: cacheAge) }.max()
         if anyValue {
-            formatter.dateFormat = "HH:mm:ss"
-            let time = updated.map { formatter.string(from: $0) }
+            let time = updated.map { HomeDateStyle.second.text($0, in: zone) }
             result.status = time.map { "\($0) 更新" } ?? "已读取 HA"
             if liveCore.connectionIssue != nil || details.connectionIssue != nil {
                 result.connectionNote = "连接异常 · 部分读数为最近缓存"

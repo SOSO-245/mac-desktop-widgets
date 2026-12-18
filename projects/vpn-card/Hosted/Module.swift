@@ -35,7 +35,6 @@ private final class VPNModule: ObservableObject {
     private var running = false
     private var suspension: Task<Void, Never>?
     private var resting = false
-    private var probing = false
     var size: CardSize { CardSize(rawValue: context.size) ?? .medium }
 
     init(_ context: DeskContext) {
@@ -63,7 +62,6 @@ private final class VPNModule: ObservableObject {
         running = false
         suspension?.cancel()
         suspension = nil
-        probing = false
         resting = false
         subscription?.cancel()
         subscription = nil
@@ -102,12 +100,8 @@ private final class VPNModule: ObservableObject {
     func configureSites() {
         guard running else { return }
         let large = visible && size == .large
-        if context.lightweight && !large && !context.menuActive {
-            if probing { sites.suspendProbes(); probing = false }
-            return
-        }
-        probing = true
-        sites.configure(large: large, menuSite: menuSite, snapshot: monitor.snapshot)
+        sites.configure(large: large, menuSite: menuSite, snapshot: monitor.snapshot,
+                        lightweight: context.lightweight, resting: resting, menuActive: context.menuActive)
     }
 
     func chooseSite(_ site: String) {
@@ -127,7 +121,7 @@ private final class VPNModule: ObservableObject {
         if context.preview { return "预览" }
         guard monitor.snapshot.isConnected else { return monitor.snapshot.connectionState }
         let delay = sites.readings[menuSite]?.milliseconds.map { "\($0) ms" } ?? "—"
-        return "\(monitor.client.title) · \(menuSite) \(delay)"
+        return "\(monitor.client.title) · \(menuSite) \(delay)" + (resting && delay != "—" ? "（上次）" : "")
     }
 
     func switchClient() {

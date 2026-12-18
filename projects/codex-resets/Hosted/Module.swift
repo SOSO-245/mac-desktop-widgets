@@ -67,8 +67,8 @@ import AppKit
         }
         first.animate = animate
         second.animate = animate
-        first.setActive(watching && model.selectedPlatform == .codex)
-        second.setActive(watching && model.selectedPlatform == .antigravity)
+        first.setWatching(watching && model.selectedPlatform == .codex, lightweight: context.lightweight)
+        second.setWatching(watching && model.selectedPlatform == .antigravity, lightweight: context.lightweight)
         overlay?.setActive(animate)
     }
     var view: AnyView {

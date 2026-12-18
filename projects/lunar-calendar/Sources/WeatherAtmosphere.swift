@@ -6,6 +6,7 @@ import ToolboxKit
 private typealias CardAnimationTimeline = TimelineView
 #endif
 import AppKit
+import ImageIO
 
 enum WeatherScene:String,CaseIterable,Identifiable {
     case none,rain,fog,wind,snow,frost,typhoon,dust,thunder
@@ -30,16 +31,21 @@ enum WeatherScene:String,CaseIterable,Identifiable {
     }
 }
 
-/// Decode each AI-generated texture once. Tests may provide an explicit fixture folder.
 enum WeatherTexture {
-    static var frost: NSImage? = load("frost-edge-ai")
-    static var leaf: NSImage? = load("wind-leaf-ai")
-    private static func load(_ name:String)->NSImage? {
-        if let folder=ProcessInfo.processInfo.environment["WEATHER_TEXTURE_TEST_DIR"],
-           let image=NSImage(contentsOfFile:URL(fileURLWithPath:folder).appendingPathComponent(name+".png").path) {return image}
-        guard let url=Bundle.main.url(forResource:name,withExtension:"png",subdirectory:"WeatherTextures") else{return nil}
-        return NSImage(contentsOf:url)
-    }
+    // The frost artwork extends 14 points beyond each side of the 344pt card.
+    static let frost: CGImage? = {
+        let name = "frost-edge-ai"
+        let fixture = ProcessInfo.processInfo.environment["WEATHER_TEXTURE_TEST_DIR"]
+            .map { URL(fileURLWithPath: $0).appendingPathComponent(name + ".png") }
+        guard let url = fixture ?? Bundle.main.url(forResource: name, withExtension: "png", subdirectory: "WeatherTextures"),
+              let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let texture = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: 2 * (344 + 28),
+                kCGImageSourceShouldCacheImmediately: true
+              ] as CFDictionary) else { return nil }
+        return texture
+    }()
 }
 
 /// Bounded native atmosphere behind the content, not an embedded webpage.
@@ -162,7 +168,7 @@ struct WeatherAtmosphere:View {
                             // Keep the actual crystalline texture; slow changes in translucency only.
                             frost.opacity=0.46+0.06*sin(t*0.25)
                             // Preserve the original frost artwork; enlarge its inset perimeter to the card edge.
-                            frost.draw(context.resolve(Image(nsImage:image)),in:CGRect(x:-14,y:-26,width:w+28,height:h+52))
+                            frost.draw(context.resolve(Image(decorative: image, scale: 2)),in:CGRect(x:-14,y:-26,width:w+28,height:h+52))
                         }
                     case .typhoon:
                         // Horizontal storm scene: wind-driven rain beneath fast rolling cloud banks.

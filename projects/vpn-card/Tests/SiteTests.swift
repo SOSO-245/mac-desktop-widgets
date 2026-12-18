@@ -10,6 +10,9 @@ import Foundation
         check(ProbeSite.all.count == 6 && Set(ProbeSite.all.map(\.id)).count == 6, "six selected sites")
         check(ProbeSite.all.prefix(6).map(\.id) == ["Google", "GitHub", "YouTube", "ChatGPT", "Claude", "bilibili"], "menu choices")
         check(ProbeSite.all.allSatisfy { URL(string: $0.url)?.scheme == "https" }, "HTTPS targets")
+        let icon = ProbeSite.icon("Google")
+        check(icon != nil && icon === ProbeSite.icon("Google"), "repeated lookup returns the same image")
+        check(ProbeSite.icon("NotASite") == nil && ProbeSite.icon("NotASite") == nil, "missing icons stay absent")
         let success = SiteReading.decode(output: "200 0.1234", exitCode: 0)
         check(success.milliseconds == 123 && success.reachable, "success ms")
         let blocked = SiteReading.decode(output: "403 0.487", exitCode: 0)
@@ -59,7 +62,23 @@ import Foundation
         check(monitor.readings.isEmpty && monitor.routeLabel.contains("未连接"), "offline no probe")
         monitor.configure(large: false, menuSite: "GitHub", snapshot: MonitorSnapshot(client: .shadowrocket))
         check(monitor.readings.isEmpty && monitor.routeLabel.contains("Shadowrocket"), "source change no stale readings")
+        // MainActor keeps this entire transition synchronous. Cancel each
+        // scheduled round before yielding so it cannot inspect real preferences.
+        var connected = MonitorSnapshot(client: .flclash)
+        connected.isConnected = true
+        monitor.configure(large: false, menuSite: "Google", snapshot: connected, lightweight: true, menuActive: true)
+        check(monitor.probing, "visible menu starts timer")
+        for menu in [true, false, true] {
+            monitor.configure(large: false, menuSite: "Google", snapshot: connected, lightweight: true, resting: true, menuActive: menu)
+            check(!monitor.probing, "resting stops timer regardless of menu")
+            monitor.refresh()
+        }
+        monitor.configure(large: false, menuSite: "Google", snapshot: connected, lightweight: true)
+        check(!monitor.probing, "small card without a menu has no probes")
+        monitor.configure(large: true, menuSite: "Google", snapshot: connected, lightweight: true)
+        check(monitor.probing, "visible large card resumes timer")
         monitor.stop()
+        check(!monitor.probing, "stop removes timer")
         let now = Date()
         let old = SiteReading.decode(output:"403 0.343",exitCode:0,at:now.addingTimeInterval(-60))
         let pending = old.refreshing(at:now)

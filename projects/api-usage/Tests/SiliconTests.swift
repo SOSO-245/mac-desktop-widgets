@@ -4,6 +4,8 @@ import JavaScriptCore
  static func main() throws {
   var count = 0
   func check(_ value: Bool) { precondition(value); count += 1 }
+  check(SiliconBillCheck.viewport(retry: false) == CGSize(width: 960, height: 640))
+  check(SiliconBillCheck.viewport(retry: true) == CGSize(width: 1360, height: 920))
   let wallet = URL(string:"https://cloud.siliconflow.cn/me/expensebill")!
   let bills = URL(string:"https://cloud.siliconflow.cn/me/bills")!
   let balance:[String:Any] = ["kind":"balance","text":"余额 ¥123.4567 （剩余可透支额度 ¥ 0）"]

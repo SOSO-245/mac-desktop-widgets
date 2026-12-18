@@ -462,9 +462,9 @@ final class MonitorCoordinator: ObservableObject {
                 applyProxies()
                 if checkSchedule { refreshSubscription(manual: false) }
                 if !lightweight {
-                    let connections = try? await api.json(["connections"])
+                    let connections = try? await api.responseData(["connections"])
                     guard generation == token, !Task.isCancelled else { return }
-                    snapshot.connectionCount = ConnectionMetrics.count(connections)
+                    snapshot.connectionCount = ConnectionMetrics.countResponse(connections)
                 }
             } catch {
                 guard generation == token, !Task.isCancelled else { return }

@@ -44,6 +44,38 @@ import Foundation
         _ = changedSampler.sample(first,proxyTypes:types,time:1,date:start)
         check(changedSampler.sample(try data([row("p","新节点",10000,20000)]),proxyTypes:types,time:2,date:start)?.downloadBps == 0,"chain change baseline")
         check(MonitorSnapshot(client:.shadowrocket).trafficLabel == "隧道总流量","Shadowrocket honest scope")
+        // The count-only HTTP path accepts empty objects and skips all of their fields.
+        check(ConnectionMetrics.countResponse(Data(#"{"connections":[{},{"metadata":{"chains":[true,false]}}]}"#.utf8)) == 2, "HTTP counts valid objects only")
+        check(ConnectionMetrics.countResponse(empty) == 0, "HTTP empty list")
+        check(ConnectionMetrics.countResponse(null) == nil, "HTTP null remains unknown")
+        check(ConnectionMetrics.countResponse(Data(#"{"connections":[{},1]}"#.utf8)) == nil, "HTTP invalid row shape")
+        check(ConnectionMetrics.countResponse(nil) == nil, "no HTTP response")
+
+        var paired = DualTrafficSampler()
+        func feed(_ json: String, _ timestamp: Double) -> TrafficPairPoint? {
+            paired.sample(Data(json.utf8), proxyTypes: types, time: timestamp, date: start.addingTimeInterval(timestamp))
+        }
+        check(feed(#"{"connections":null,"uploadTotal":10,"downloadTotal":15}"#, 0)?.allDown == nil && paired.connectionCount == 0, "WS null is an empty baseline")
+        let newRows = #"""
+        {"connections":[
+          {"id":"a","upload":6,"download":4,"start":"2023-11-14T22:13:20.987654321Z","chains":["节点"],"metadata":{"download":9999,"chains":["DIRECT"]}},
+          {"id":"b","upload":8,"download":6,"start":"2023-11-15T06:13:21+08:00","chains":["节点"]},
+          {"id":"c","upload":1,"download":2,"start":"2023-11-14T22:13:23Z","chains":["节点"]},
+          {"id":"d","upload":1,"download":2,"start":false,"chains":["节点"]}],
+          "uploadTotal":110,"downloadTotal":215}
+        """#
+        let rates = feed(newRows, 2)
+        check(paired.connectionCount == 4 && rates?.proxyUp == 7 && rates?.proxyDown == 5, "ISO seconds, nanoseconds, offset, future and invalid starts")
+        check(rates?.allUp == 50 && rates?.allDown == 100, "independent global counters")
+        let malformed = feed(#"{"connections":[{"id":"x","chains":["node"],"upload":false,"download":1}],"uploadTotal":112,"downloadTotal":219}"#, 3)
+        check(malformed?.proxyUp == nil && malformed?.allUp == 2 && paired.connectionCount == 1, "bad field does not discard global rates")
+        check(feed(#"{"connections":[],"uploadTotal":114,"downloadTotal":221}"#, 4)?.proxyDown == nil, "bad row resets proxy baseline")
+        let badTotal = feed(#"{"connections":[],"uploadTotal":"117","downloadTotal":225}"#, 5)
+        check(badTotal?.allDown == nil && badTotal?.proxyUp == 0, "invalid total does not discard proxy rates")
+        check(feed(#"{"connections":[false]}"#, 6) == nil && paired.connectionCount == nil, "bad row shape invalidates entire frame")
+        check(feed(#"{"uploadTotal":12,"downloadTotal":34}"#, 7) == nil && paired.connectionCount == nil, "missing list is not null")
+        let oversized = #"{"connections":["# + String(repeating: "{},", count: 100_000) + "{}]}"
+        check(feed(oversized, 8)?.proxyDown == nil && paired.connectionCount == 100_001, "oversized baseline rejected, count preserved")
         print("Traffic scope checks: \(checks) passed")
     }
 }

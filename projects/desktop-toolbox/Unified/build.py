@@ -16,7 +16,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 KIT = ROOT.parent / 'shared' / 'ToolboxKit'
-VERSION = '2.0.8'
+VERSION = '2.0.9'
 PROJECTS = {
     'Home': ('home-overview', 'HomeEnergy'),
     'Vitals': ('mac-vitals', 'MacVitals'),
@@ -80,19 +80,26 @@ def card(name):
     stage=OUT/('Sources-'+name)
     stage.mkdir(exist_ok=True)
     generated=stage/'ModuleDefaults.swift'
-    generated.write_text('import Foundation\nimport DeskCore\nenum DeskDefaults { static let current = DeskPreferences.store("local.homeatlas.'+suffix+'") }\n')
-    with generated.open('a') as declarations:
-        declarations.write('typealias CardAnimationTimeline = DeskCore.DeskAnimationTimeline\n')
+    # Bind explicit and inferred .standard in the card module only. An internal
+    # Swift extension does not override Foundation or affect the host / other cards.
+    generated.write_text(f"""import Foundation
+import DeskCore
+enum DeskDefaults {{ static let current = DeskPreferences.store("local.homeatlas.{suffix}") }}
+extension UserDefaults {{
+    static var standard: UserDefaults {{ DeskDefaults.current }}
+}}
+public func usesCardDefaults(_ expected: UserDefaults) -> Bool {{
+    let implicit: UserDefaults = .standard
+    return implicit === expected && UserDefaults.standard === expected
+}}
+typealias CardAnimationTimeline = DeskCore.DeskAnimationTimeline
+""")
     inputs=[generated]
     for p in sorted((root/'Sources').glob('*.swift'))+sorted(extra.glob('*.swift')):
         if p.parent!=extra and p.name in excluded: continue
         dest=stage/p.name
         if dest in inputs: raise ValueError('Duplicate: '+str(p))
-        # Existing stand-alone files use .standard. Bind only their explicit
-        # UserDefaults references to this module's private domain in the build tree.
-        s=p.read_text().replace('UserDefaults.standard','DeskDefaults.current')
-        s=re.sub(r'(:\s*UserDefaults\s*=\s*)\.standard\b',r'\1DeskDefaults.current',s)
-        dest.write_text('import DeskCore\n'+s)
+        dest.write_text('import DeskCore\n'+p.read_text())
         inputs.append(dest)
     return library('Card'+name,inputs,['ToolboxKit','DeskCore'])
 
@@ -173,25 +180,9 @@ def bundle(archives):
 
 compiler=subprocess.check_output(['xcrun','swiftc','--version'],stderr=subprocess.STDOUT,text=True)
 def host_kit():
-    # Keep the shared checkout identical to the public package. The unified
-    # target uses only layout primitives and the drawing gate. The first
-    # stand-alone declaration marks the boundary. Fail closed on refactors.
+    # The Swift compiler excludes standalone bridges under UNIFIED_DESK.
     source=KIT/'Sources/ToolboxKit'
-    selected=[]
-    for file, boundary in [('Layout.swift', 'public struct ToolboxPosition:'),
-                           ('CardVisibility.swift', 'struct WaterGeometry:')]:
-        code=(source/file).read_text()
-        if code.count(boundary)!=1:
-            raise RuntimeError('需重新核对单品模块的边界 '+file)
-        part=code.partition(boundary)[0].rstrip().splitlines()
-        while part and part[-1].lstrip().startswith('//'): part.pop()
-        body='\n'.join(part)+'\n'
-        if any(x in body for x in ('DistributedNotificationCenter','ToolboxWire','CardWaterCache')):
-            raise RuntimeError('发现不应链接的单品通信依赖 '+file)
-        path=OUT/('InProcess'+file)
-        if not path.exists() or body!=path.read_text():path.write_text(body)
-        selected.append(path)
-    return library('ToolboxKit',selected,[])
+    return library('ToolboxKit',[source/'Layout.swift',source/'CardVisibility.swift'],[])
 
 kit=host_kit()
 core=library('DeskCore',sorted((HERE/'Core').glob('*.swift')),['ToolboxKit'])

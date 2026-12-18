@@ -17,13 +17,20 @@ struct ProbeSite: Identifiable {
     let id: String
     let url: String
     let mark: String
-    static func icon(_ id: String) -> NSImage? {
-        guard let url = Bundle.main.url(forResource: id, withExtension: "png", subdirectory: "SiteIcons"),
-              let image = NSImage(contentsOf: url) else { return nil }
-        image.size = NSSize(width: 15, height: 15)
-        image.isTemplate = false
-        return image
-    }
+    // The bundle is immutable. Build a bounded lookup once, including misses.
+    private static let icons: [String: NSImage] = {
+        var results = [String: NSImage]()
+        for site in all {
+            guard let url = Bundle.main.url(forResource: site.id, withExtension: "png", subdirectory: "SiteIcons"),
+                  let image = NSImage(contentsOf: url) else { continue }
+            image.size = NSSize(width: 15, height: 15)
+            image.isTemplate = false
+            results[site.id] = image
+        }
+        return results
+    }()
+    static func icon(_ id: String) -> NSImage? { icons[id] }
+
     static let all: [ProbeSite] = [
         .init(id: "Google", url: "https://www.google.com/", mark: "G"),
         .init(id: "GitHub", url: "https://github.com/", mark: "GH"),
@@ -74,29 +81,49 @@ final class SiteLatencyMonitor: ObservableObject {
     private var menuSite = "Google", identity = ""
     private var timer: Task<Void,Never>?, round: Task<Void,Never>?
     private var generation = UUID()
-    #if UNIFIED_DESK
-    func suspendProbes() {
-        stop()
-        identity = ""
-    }
-    #endif
-    func configure(large: Bool, menuSite: String, snapshot: MonitorSnapshot) {
-        let key = snapshot.routeIdentity + "|\(snapshot.isConnected)"
+    var probing: Bool { timer != nil }
+    func configure(large: Bool, menuSite: String, snapshot: MonitorSnapshot,
+                   lightweight: Bool = false, resting: Bool = false, menuActive: Bool = false) {
         let scopeChanged = self.large != large || self.menuSite != menuSite
-        self.large = large; self.menuSite = menuSite; self.connected = snapshot.isConnected
+        self.large = large
+        self.menuSite = menuSite
+        self.connected = snapshot.isConnected
+        let key = snapshot.routeIdentity + "|\(snapshot.isConnected)"
         if key != identity {
-            identity = key; stop(); refresh()
+            identity = key
+            stop()
+        }
+        // Menu status can display the last result while the panel is sleeping.
+        guard connected, !lightweight || (!resting && (large || menuActive)) else {
+            if probing { cancelProbes(keepResults: true) }
+            return
+        }
+        if !probing {
             timer = Task { [weak self] in
                 while !Task.isCancelled {
                     do { try await Task.sleep(nanoseconds:2_000_000_000) } catch { return }
-                    self?.refresh(onlyStale:true)
+                    guard let self else { return }
+                    self.refresh(onlyStale:true)
                 }
             }
-        } else if scopeChanged { refresh(onlyStale:true) }
+            refresh(onlyStale: true)
+        } else if scopeChanged { refresh(onlyStale: true) }
     }
-    func stop() { generation = UUID(); round?.cancel(); timer?.cancel(); round = nil; timer = nil; readings = [:] }
+    func stop() { cancelProbes(keepResults: false) }
+    private func cancelProbes(keepResults: Bool) {
+        generation = UUID()
+        round?.cancel(); round = nil
+        timer?.cancel(); timer = nil
+        if keepResults {
+            readings = readings.mapValues { value in
+                var result = value
+                result.busy = false
+                return result
+            }
+        } else { readings = [:] }
+    }
     func refresh(siteID: String? = nil, onlyStale: Bool = false) {
-        guard round == nil, connected, let monitor, let api = monitor.api else { return }
+        guard probing, round == nil, connected, let monitor, let api = monitor.api else { return }
         let token = generation
         let sites = ProbeSite.all.filter { siteID != nil ? $0.id == siteID : large || $0.id == menuSite }
             .filter { !onlyStale || readings[$0.id]?.needsRefresh() != false }

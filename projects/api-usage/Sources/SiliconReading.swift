@@ -71,6 +71,10 @@ struct SiliconBillProbe: Equatable {
 }
 
 struct SiliconBillCheck {
+    static func viewport(retry: Bool) -> CGSize {
+        retry ? CGSize(width: 1360, height: 920) : CGSize(width: 960, height: 640)
+    }
+
     private var pending: SiliconPageReading?
     private var selections = 0
     private var openings = 0

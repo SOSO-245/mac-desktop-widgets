@@ -114,6 +114,7 @@ public enum CardGrid {
     }
 }
 
+#if !UNIFIED_DESK
 /// A card's position in the Toolbox layout, relative to the display's top-left.
 public struct ToolboxPosition: Codable {
     let screen: String
@@ -225,3 +226,4 @@ public struct ToolboxPosition: Codable {
         return true
     }
 }
+#endif

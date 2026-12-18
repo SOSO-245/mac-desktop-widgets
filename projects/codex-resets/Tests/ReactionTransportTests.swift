@@ -56,8 +56,22 @@ private func readBody(_ r: URLRequest) -> Data {
         precondition(agDemo.count == (agInitial ?? 0) + 1 && ReactionStub.requests.isEmpty && !agDemo.sending)
         agDemo.setActive(false)
 
+        // In low-power mode a visible panel never starts a listener, and switching
+        // from standard mode stops either platform immediately (offline demo).
+        for source in [demo, agDemo] {
+            source.setWatching(true, lightweight: false)
+            precondition(source.connected && !source.realtimePaused)
+            source.setWatching(true, lightweight: true)
+            precondition(!source.connected && source.realtimePaused)
+            source.setWatching(false, lightweight: false)
+            precondition(!source.connected && !source.realtimePaused)
+        }
+
         // 2. Codex POST /api/reset-requests
         let feed = LiveReactions(platform: .codex, session: URLSession(configuration: c))
+        feed.setWatching(true, lightweight: true)
+        try await Task.sleep(for: .milliseconds(30))
+        precondition(ReactionStub.requests.isEmpty && !feed.connected)
         feed.thank(); feed.thank()
         for _ in 0..<100 { if !feed.sending { break }; try await Task.sleep(for: .milliseconds(10)) }
         precondition(!feed.sending && !feed.sendError && ReactionStub.requests.count == 1)
@@ -75,6 +89,9 @@ private func readBody(_ r: URLRequest) -> Data {
         ReactionStub.fail = false
         ReactionStub.requests = []
         let agFeed = LiveReactions(platform: .antigravity, session: URLSession(configuration: c))
+        agFeed.setWatching(true, lightweight: true)
+        try await Task.sleep(for: .milliseconds(30))
+        precondition(ReactionStub.requests.isEmpty && !agFeed.connected)
         agFeed.thank(); agFeed.thank()
         for _ in 0..<100 { if !agFeed.sending { break }; try await Task.sleep(for: .milliseconds(10)) }
         precondition(!agFeed.sending && !agFeed.sendError && ReactionStub.requests.count == 2)
@@ -85,11 +102,17 @@ private func readBody(_ r: URLRequest) -> Data {
         precondition(postObj["cycle"] as? String == "2129336314948681895" && postObj["n"] as? Int == 1)
         precondition(agFeed.count == 5856)
 
+        // An explicitly requested nudge in lightweight mode rechecks the
+        // active cycle, without trusting an old cached counter.
+        agFeed.thank()
+        for _ in 0..<100 { if !agFeed.sending { break }; try await Task.sleep(for: .milliseconds(10)) }
+        precondition(!agFeed.sendError && ReactionStub.requests.map(\.httpMethod) == ["GET", "POST", "GET", "POST"])
+        agFeed.setWatching(false, lightweight: false)
         ReactionStub.fail = true
         agFeed.thank()
         for _ in 0..<100 { if !agFeed.sending { break }; try await Task.sleep(for: .milliseconds(10)) }
-        precondition(agFeed.sendError && ReactionStub.requests.count == 3)
+        precondition(agFeed.sendError && ReactionStub.requests.count == 5)
 
-        print("PASS: demo sends zero requests; Codex & Antigravity request format, in-flight duplicate guard, response, failure without retry; no network writes")
+        print("PASS: lightweight pauses both listeners and permits manual reactions; demo sends zero requests; Codex & Antigravity request format, in-flight duplicate guard, response, failure without retry; no network writes")
     }
 }

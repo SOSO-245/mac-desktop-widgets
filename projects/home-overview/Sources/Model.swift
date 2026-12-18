@@ -175,6 +175,36 @@ func parseDate(_ string: String) -> Date? {
 }
 #endif
 
+// Keep one formatter per pattern, not one per redraw or timestamp. Home and
+// background snapshot builders can use different time zones concurrently.
+enum HomeDateStyle: String {
+    case minute = "HH:mm"
+    case second = "HH:mm:ss"
+    case day = "M月d日"
+    case report = "M/d HH:mm"
+    case weekday = "M月d日 EEEE"
+
+    private final class Cache: @unchecked Sendable {
+        let lock = NSLock()
+        var formats: [HomeDateStyle: DateFormatter] = [:]
+    }
+    private static let cache = Cache()
+
+    func text(_ date: Date, in zone: TimeZone) -> String {
+        Self.cache.lock.withLock {
+            if let formatter = Self.cache.formats[self], formatter.timeZone == zone {
+                return formatter.string(from: date)
+            }
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: self == .weekday ? "zh_CN" : "en_US_POSIX")
+            formatter.timeZone = zone
+            formatter.dateFormat = rawValue
+            Self.cache.formats[self] = formatter
+            return formatter.string(from: date)
+        }
+    }
+}
+
 struct Snapshot: Codable {
     var title = "家庭概览"
     var source = "住宅电表"
@@ -207,11 +237,8 @@ struct Snapshot: Codable {
         let zone = TimeZone(identifier:timezone) ?? .current
         var calendar = Calendar(identifier:.gregorian)
         calendar.timeZone = zone
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier:"en_US_POSIX")
-        formatter.timeZone = zone
-        formatter.dateFormat = calendar.isDate(date,inSameDayAs:now) ? "HH:mm" : "M/d HH:mm"
-        return formatter.string(from:date)
+        let style: HomeDateStyle = calendar.isDate(date,inSameDayAs:now) ? .minute : .report
+        return style.text(date, in: zone)
     }
     func powerUnavailableReason(at now:Date = Date())->String? {
         guard !demo else { return nil }
@@ -271,17 +298,14 @@ struct Snapshot: Codable {
     var warning: Bool { !demo && status != "已同步 HA" }
     var shortTime: String {
         guard let d = readings.first?.sourceTime else { return "" }
-        let f = DateFormatter(); f.timeZone = TimeZone(identifier: timezone); f.dateFormat = "HH:mm"
-        return f.string(from: d)
+        return HomeDateStyle.minute.text(d, in: TimeZone(identifier: timezone) ?? .current)
     }
     var timeText: String {
         guard let d = readings.first?.sourceTime else { return "尚无功率读数" }
-        let f = DateFormatter(); f.timeZone = TimeZone(identifier: timezone); f.dateFormat = "HH:mm:ss"
-        return "功率读数 " + f.string(from: d)
+        return "功率读数 " + HomeDateStyle.second.text(d, in: TimeZone(identifier: timezone) ?? .current)
     }
     var dateText: String {
-        let f = DateFormatter(); f.timeZone = TimeZone(identifier: timezone); f.dateFormat = "M月d日"
-        return f.string(from: Date())
+        return HomeDateStyle.day.text(Date(), in: TimeZone(identifier: timezone) ?? .current)
     }
     static var sample: Self {
         var s = Self(); s.connectionIssue = nil; s.demo = true; s.receivedAt = Date()

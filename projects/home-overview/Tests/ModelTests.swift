@@ -6,6 +6,20 @@ import Foundation
         try! JSONSerialization.data(withJSONObject:["state":value,"last_reported":"2026-10-20T12:00:00.123Z","attributes":["unit_of_measurement":unit,"partial":partial]])
     }
     static func main() async throws {
+        let nearMidnight = parseDate("2026-10-20T15:59:59Z")!
+        let shanghai = TimeZone(identifier: "Asia/Shanghai")!
+        var clock = Snapshot()
+        require(clock.shortTime.isEmpty && clock.timeText == "尚无功率读数", "no stale time when reading is missing")
+        clock.readings[0].sourceTime = nearMidnight
+        clock.timezone = shanghai.identifier
+        require(clock.shortTime == "23:59" && clock.timeText == "功率读数 23:59:59", "local snapshot time")
+        clock.timezone = "UTC"
+        require(clock.shortTime == "15:59" && clock.timeText == "功率读数 15:59:59", "time zone change")
+        require(HomeDateStyle.day.text(nearMidnight, in: shanghai) == "10月20日", "day before midnight")
+        require(HomeDateStyle.day.text(nearMidnight.addingTimeInterval(1), in: shanghai) == "10月21日", "day rollover")
+        let newYork = TimeZone(identifier: "America/New_York")!
+        require(HomeDateStyle.minute.text(parseDate("2026-03-08T06:59:00Z")!, in: newYork) == "01:59", "before DST")
+        require(HomeDateStyle.minute.text(parseDate("2026-03-08T07:00:00Z")!, in: newYork) == "03:00", "after DST")
         let stamp=Date();var meters=Snapshot.sample
         meters.meterPowers=["home":Reading(value:750,sourceTime:stamp,fetchedAt:stamp),"control":Reading(value:250,sourceTime:stamp,fetchedAt:stamp)]
         require(meters.meterShare(.home,now:stamp)==0.75,"home power share")

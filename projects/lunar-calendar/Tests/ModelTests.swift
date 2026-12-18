@@ -21,9 +21,17 @@ final class Stub:URLProtocol {
     static func date(_ key:String)->Date {Almanac.date(key)!}
     static func invalid(_ value:HolidayYear,year:Int)->Bool {(try? HolidayYear.validated(JSONEncoder().encode(value),year:year)) == nil}
     static func main() async throws {
-        let name="local.homeatlas.LunarCalendar.tests.\(UUID().uuidString)"
-        let defaults=UserDefaults(suiteName:name)!
-        defer{defaults.removePersistentDomain(forName:name)}
+        // Use an absolute, disposable suite path. Removing a domain alone
+        // can leave an empty plist in the user's Preferences folder.
+        let preferences = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: preferences, withIntermediateDirectories: false)
+        let name = preferences.appendingPathComponent("calendar-tests").path
+        let defaults = UserDefaults(suiteName: name)!
+        defer {
+            defaults.removePersistentDomain(forName: name)
+            defaults.synchronize()
+            try? FileManager.default.removeItem(at: preferences)
+        }
         let cases=try JSONDecoder().decode([[String]].self,from:Data(contentsOf:URL(fileURLWithPath:"Tests/hko-2026.json")))
         check(cases.count==365,"HKO fixture incomplete")
         for row in cases {check(Almanac.lunar(date(row[0]))==row[1],"HKO mismatch \(row[0]): \(Almanac.lunar(date(row[0]))) != \(row[1])")}

@@ -13,6 +13,11 @@ import SwiftUI
   precondition(WeatherScene.resolve(nil,now:now) == .none)
   let legacy=Data("{\"temperature\":12,\"humidity\":65,\"pm25\":20,\"symbol\":\"cloud.fill\",\"condition\":\"阴\",\"checkedAt\":\(now.timeIntervalSince1970)}".utf8)
   let decoded=try JSONDecoder().decode(CalendarWeatherReading.self,from:legacy);precondition(decoded.windSpeedMs==nil)
+  if ProcessInfo.processInfo.environment["WEATHER_TEXTURE_TEST_DIR"] != nil {
+   guard let image = WeatherTexture.frost else { fatalError("missing frost fixture") }
+   precondition(image === WeatherTexture.frost && image.width == 744 && (353...356).contains(image.height))
+   print("PASS frost thumbnail and reuse, \(image.width)×\(image.height)")
+  }
   if CommandLine.arguments.contains("--headless") {
    print("PASS 14 weather classification/legacy-data checks; window rendering skipped")
    return

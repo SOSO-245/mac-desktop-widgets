@@ -229,12 +229,17 @@ final class NikkiAPI {
         if !secret.isEmpty { r.setValue("Bearer " + secret, forHTTPHeaderField: "Authorization") }
         return r
     }
-    func json(_ path: [String], query: [URLQueryItem] = [], method: String = "GET", body: Data? = nil) async throws -> [String: Any] {
+    func responseData(_ path: [String], query: [URLQueryItem] = [], method: String = "GET", body: Data? = nil) async throws -> Data {
         let (data, response) = try await session.data(for: request(path, query: query, method: method, body: body))
         guard let code = (response as? HTTPURLResponse)?.statusCode else { throw URLError(.badServerResponse) }
         guard (200..<300).contains(code) else { throw APIError.status(code) }
+        guard data.count < 16_000_000 else { throw URLError(.cannotParseResponse) }
+        return data
+    }
+    func json(_ path: [String], query: [URLQueryItem] = [], method: String = "GET", body: Data? = nil) async throws -> [String: Any] {
+        let data = try await responseData(path, query: query, method: method, body: body)
         if data.isEmpty { return [:] }
-        guard data.count < 16_000_000, let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw URLError(.cannotParseResponse) }
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw URLError(.cannotParseResponse) }
         return json
     }
     func measure(_ target: NikkiDelayTarget) async throws -> Int {

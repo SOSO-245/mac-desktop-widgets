@@ -17,13 +17,20 @@ struct ProbeSite: Identifiable {
     let id: String
     let url: String
     let mark: String
-    static func icon(_ id: String) -> NSImage? {
-        guard let url = Bundle.main.url(forResource: id, withExtension: "png", subdirectory: "SiteIcons"),
-              let image = NSImage(contentsOf: url) else { return nil }
-        image.size = NSSize(width: 15, height: 15)
-        image.isTemplate = false
-        return image
-    }
+    // The bundle is immutable. Build a bounded lookup once, including misses.
+    private static let icons: [String: NSImage] = {
+        var results = [String: NSImage]()
+        for site in all {
+            guard let url = Bundle.main.url(forResource: site.id, withExtension: "png", subdirectory: "SiteIcons"),
+                  let image = NSImage(contentsOf: url) else { continue }
+            image.size = NSSize(width: 15, height: 15)
+            image.isTemplate = false
+            results[site.id] = image
+        }
+        return results
+    }()
+    static func icon(_ id: String) -> NSImage? { icons[id] }
+
     static let all: [ProbeSite] = [
         .init(id: "Google", url: "https://www.google.com/", mark: "G"),
         .init(id: "GitHub", url: "https://github.com/", mark: "GH"),
@@ -142,7 +149,6 @@ final class SiteProbeProcess {
 final class SiteLatencyMonitor: ObservableObject {
     @Published private(set) var readings: [String: SiteReading] = [:]
     @Published private(set) var routeLabel = "仅大号检测"
-    private var enabled = false
     private var large = false
     private var menuSite = "Google"
     private var snapshot = MonitorSnapshot()
@@ -151,25 +157,30 @@ final class SiteLatencyMonitor: ObservableObject {
     private var round: Task<Void, Never>?
     private var timer: Task<Void, Never>?
     private var generation = UUID()
+    var probing: Bool { timer != nil }
     private var lastAttempt: Date?
     private var refreshRequested: Set<String> = []
 
-    #if UNIFIED_DESK
-    func suspendProbes() {
-        stop()
-        identity = ""
-    }
-    #endif
-    func configure(large: Bool, menuSite: String, snapshot: MonitorSnapshot) {
-        let enabled = true
+    func configure(large: Bool, menuSite: String, snapshot: MonitorSnapshot,
+                   lightweight: Bool = false, resting: Bool = false, menuActive: Bool = false) {
         let scopeChanged = self.large != large || self.menuSite != menuSite
-        self.large = large; self.menuSite = menuSite
+        self.large = large
+        self.menuSite = menuSite
         self.snapshot = snapshot
-        let identity = "\(snapshot.client.rawValue)|\(snapshot.isConnected)|\(snapshot.profileName ?? "")|\(snapshot.nodeName ?? "")"
-        if self.enabled != enabled || self.identity != identity {
-            self.enabled = enabled; self.identity = identity
+        let key = "\(snapshot.client.rawValue)|\(snapshot.isConnected)|\(snapshot.profileName ?? "")|\(snapshot.nodeName ?? "")"
+        if key != identity {
+            identity = key
             reset()
-            refresh()
+            if !snapshot.isConnected { routeLabel = "\(snapshot.client.title) 未连接" }
+        }
+        // Retain only same-route results. In particular, toggling the menu
+        // summary must never restart a probe while the panel is sleeping.
+        guard snapshot.isConnected, !lightweight || (!resting && (large || menuActive)) else {
+            if probing { reset(keepResults: true) }
+            return
+        }
+        if !probing {
+            if snapshot.client == .shadowrocket, let route, SiteRoute.shadowrocket() != route { reset() }
             timer = Task { [weak self] in
                 while !Task.isCancelled {
                     do { try await Task.sleep(nanoseconds: 2_000_000_000) } catch { return }
@@ -180,17 +191,28 @@ final class SiteLatencyMonitor: ObservableObject {
                     } else { self.refresh(onlyStale:true) }
                 }
             }
-        } else if scopeChanged { refresh(onlyStale:true) }
+            refresh(onlyStale: true)
+        } else if scopeChanged { refresh(onlyStale: true) }
     }
 
-    func stop() { enabled = false; reset() }
-    private func reset(keepTimer: Bool = false) {
+    func stop() { reset() }
+    private func reset(keepTimer: Bool = false, keepResults: Bool = false) {
         generation = UUID(); round?.cancel(); round = nil
         if !keepTimer { timer?.cancel(); timer = nil }
-        readings = [:]; route = nil; lastAttempt = nil; refreshRequested = []
+        lastAttempt = nil; refreshRequested = []
+        if keepResults {
+            readings = readings.mapValues { value in
+                var result = value
+                result.busy = false
+                return result
+            }
+        } else {
+            readings = [:]
+            route = nil
+        }
     }
     func refresh(siteID: String? = nil, onlyStale: Bool = false) {
-        guard enabled else { return }
+        guard probing else { return }
         if onlyStale, route == nil, let lastAttempt, (0..<60).contains(Date().timeIntervalSince(lastAttempt)) { return }
         // Do not cancel every other row when one refresh button is pressed.
         if round != nil {
@@ -204,7 +226,7 @@ final class SiteLatencyMonitor: ObservableObject {
         guard !sites.isEmpty else { return }
         lastAttempt = Date()
         round = Task { [weak self] in
-            guard let self else { return }
+            guard let self, !Task.isCancelled, self.generation == token else { return }
             do {
                 let newRoute = try await self.resolveRoute(client)
                 guard !Task.isCancelled, self.generation == token else { return }

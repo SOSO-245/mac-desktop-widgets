@@ -379,7 +379,7 @@ import WebKit
                 activeTarget = target
                 report(retry ? .retried : .started)
                 setSummary(target, "同步中…")
-                let shouldRetry = await read(target, token: token)
+                let shouldRetry = await read(target, token: token, retry: retry)
                 guard !Task.isCancelled, token == revision else { return }
                 releaseReader()
                 if needsLogin { return }
@@ -398,11 +398,14 @@ import WebKit
         }
     }
 
-    private func read(_ target: ReadingTarget, token: Int) async -> Bool {
+    private func read(_ target: ReadingTarget, token: Int, retry: Bool) async -> Bool {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = dataStore
         configuration.preferences.inactiveSchedulingPolicy = .none
-        let page = WKWebView(frame: NSRect(x: 0, y: 0, width: 1360, height: 920), configuration: configuration)
+        // Reuse the single failed-target retry for the desktop layout.
+        // Never keep a second reader or relax the two matching sample checks.
+        let viewport = SiliconBillCheck.viewport(retry: retry)
+        let page = WKWebView(frame: NSRect(origin: .zero, size: viewport), configuration: configuration)
         billingLoadFailed = false
         page.navigationDelegate = self
         billingWebView = page

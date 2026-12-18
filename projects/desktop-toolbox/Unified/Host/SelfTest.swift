@@ -3,6 +3,14 @@ import SwiftUI
 import DeskCore
 import ToolboxKit
 
+import CardHome
+import CardVitals
+import CardNikki
+import CardFlClash
+import CardCodex
+import CardCalendar
+import CardAPI
+
 @MainActor enum DeskCheck {
     static func require(_ yes: Bool, _ message: String) {
         if !yes { fputs("FAIL " + message + "\n",stderr); exit(1) }
@@ -70,6 +78,15 @@ import ToolboxKit
         let names = Set(Module.allCases.map(\.id))
         require(names == Set(ToolModule.all.map(\.id)), "catalog")
         require(Set(Module.allCases.map { ObjectIdentifier(DeskPreferences.store($0.id)) }).count == 7,"isolated defaults")
+        require(CardHome.usesCardDefaults(DeskPreferences.store(Module.home.id)), "Home defaults binding")
+        require(CardVitals.usesCardDefaults(DeskPreferences.store(Module.vitals.id)), "Vitals defaults binding")
+        require(CardNikki.usesCardDefaults(DeskPreferences.store(Module.nikki.id)), "Nikki defaults binding")
+        require(CardFlClash.usesCardDefaults(DeskPreferences.store(Module.vpn.id)), "FlClash defaults binding")
+        require(CardCodex.usesCardDefaults(DeskPreferences.store(Module.codex.id)), "Codex defaults binding")
+        require(CardCalendar.usesCardDefaults(DeskPreferences.store(Module.calendar.id)), "Calendar defaults binding")
+        require(CardAPI.usesCardDefaults(DeskPreferences.store(Module.api.id)), "API defaults binding")
+        require(Module.allCases.allSatisfy { DeskPreferences.store($0.id) !== UserDefaults.standard }, "host defaults unaffected")
+        print("PASS seven scoped defaults and independent host")
         let bench = ProcessInfo.processInfo.environment["DESK_CHECK_SET"]
         if let bench {
             let requested = Set(bench.split(separator:",").map(String.init))

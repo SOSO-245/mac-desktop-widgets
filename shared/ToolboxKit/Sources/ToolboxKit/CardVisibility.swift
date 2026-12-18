@@ -114,6 +114,7 @@ public struct CardAnimationTimeline<Content: View>: View {
     }
 }
 
+#if !UNIFIED_DESK
 // Water bounds are shared with the Codex reaction overlay only while the desktop card can draw.
 struct WaterGeometry: Equatable {
     let rect: CGRect
@@ -252,3 +253,4 @@ struct WaterGeometry: Equatable {
         return rect
     }
 }
+#endif

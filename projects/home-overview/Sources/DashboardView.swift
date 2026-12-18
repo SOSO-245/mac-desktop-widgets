@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import ImageIO
 
 enum AtlasStyle {
     static let ink = Color(red: 0.028, green: 0.050, blue: 0.10)
@@ -11,24 +12,58 @@ enum AtlasStyle {
     static let line = Color.white.opacity(0.12)
 }
 
-struct LocalImage: View {
-    let name: String
-    var body: some View {
-        if let url = Bundle.main.url(forResource: name, withExtension: "png") {
-            if let image = NSImage(contentsOf: url) { Image(nsImage: image).resizable() }
+// Window-local ownership releases the last decoded image with the overview.
+// Rounding up in small steps avoids decoding on every pixel of live resize.
+final class RibbonTexture: ObservableObject {
+    private let source: CGImageSource?
+    private let pixels: CGSize
+    private var limit = 0
+    private var cached: CGImage?
+
+    init(url: URL? = Bundle.main.url(forResource: "glass-ribbons", withExtension: "png")) {
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let url, let source = CGImageSourceCreateWithURL(url as CFURL, options),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, options) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int, width > 0,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int, height > 0 else {
+            self.source = nil
+            pixels = .zero
+            return
         }
+        self.source = source
+        pixels = CGSize(width: width, height: height)
+    }
+
+    func image(for size: CGSize, scale: CGFloat) -> CGImage? {
+        guard let source, size.width > 0, size.height > 0, scale > 0 else { return nil }
+        let fill = max(size.width / pixels.width, size.height / pixels.height)
+        let longest = max(pixels.width, pixels.height)
+        let target = longest * min(1, fill * min(2, scale))
+        let next = Int(min(longest, ceil(target / 128) * 128))
+        if limit == next { return cached }
+        limit = next
+        cached = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: limit,
+            kCGImageSourceShouldCacheImmediately: true
+        ] as CFDictionary)
+        return cached
     }
 }
 
 struct AtlasBackdrop: View {
+    @StateObject private var ribbons = RibbonTexture()
+    @Environment(\.displayScale) private var displayScale
+
     var body: some View {
         GeometryReader { bounds in
             ZStack {
                 AtlasStyle.ink
-                LocalImage(name: "glass-ribbons")
-                    .scaledToFill()
-                    .frame(width: bounds.size.width, height: bounds.size.height)
-                    .clipped().opacity(0.64)
+                if let image = ribbons.image(for: bounds.size, scale: displayScale) {
+                    Image(decorative: image, scale: displayScale).resizable().scaledToFill()
+                        .frame(width: bounds.size.width, height: bounds.size.height)
+                        .clipped().opacity(0.64)
+                }
                 LinearGradient(colors: [AtlasStyle.ink.opacity(0.1), AtlasStyle.ink.opacity(0.5)], startPoint: .top, endPoint: .bottom)
             }
         }.ignoresSafeArea()

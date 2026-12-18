@@ -53,6 +53,7 @@ private struct NudgePostReply: Decodable {
     private var ownRequests: Set<String> = []
     private var pendingLocalEchoes = 0
     private var active = false
+    @Published private(set) var realtimePaused = false
     private var tracker = ReactionTracker()
     private var worker: Task<Void, Never>?
     private var socket: URLSessionWebSocketTask?
@@ -105,6 +106,13 @@ private struct NudgePostReply: Decodable {
         platform == .codex
             ? Color(red: 1.0, green: 0.35, blue: 0.64)
             : Color(red: 0.18, green: 0.80, blue: 1.0)
+    }
+
+    // Pause only live reactions. The model still refreshes reset times and
+    // historical pace independently, and the user may always send one reaction.
+    func setWatching(_ visible: Bool, lightweight: Bool) {
+        if realtimePaused != lightweight { realtimePaused = lightweight }
+        setActive(visible && !lightweight)
     }
 
     func setActive(_ enabled: Bool) {
@@ -161,7 +169,7 @@ private struct NudgePostReply: Decodable {
         since = tracker.value?.date
         guard active else { return }
         #if UNIFIED_DESK
-        guard animate else { return }
+        guard self.animate, animate else { return }
         #endif
         // Bounded animation queue; never allocate a particle array from an untrusted counter.
         if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
@@ -180,7 +188,7 @@ private struct NudgePostReply: Decodable {
         guard !sending else { return }
         sending = true
         sendError = false
-        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        if active && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             pending = min(1000, pending + 1)
         }
         if platform == .codex {
@@ -225,7 +233,8 @@ private struct NudgePostReply: Decodable {
         Task {
             var consumedEcho = false
             do {
-                if tracker.value == nil {
+                // A paused counter may belong to a previous cycle.
+                if tracker.value == nil || realtimePaused {
                     var getReq = URLRequest(url: URL(string: "https://resetgemini.com/api/nudge")!, timeoutInterval: 12)
                     getReq.setValue("application/json", forHTTPHeaderField: "Accept")
                     let (getBytes, getResp) = try await session.data(for: getReq)
@@ -318,6 +327,7 @@ private struct NudgePostReply: Decodable {
                     attempt = 0
                 }
             } catch {
+                guard !Task.isCancelled else { return }
                 connected = false
             }
             connection.cancel(with: .goingAway, reason: nil)
@@ -344,6 +354,7 @@ private struct NudgePostReply: Decodable {
                     ok = true
                 }
             }
+            guard !Task.isCancelled else { return }
             if !ok {
                 connected = false
                 attempt = min(attempt + 1, 4)
@@ -414,11 +425,16 @@ struct ReactionBadge: View {
             .focusEffectDisabled()
             .disabled(feed.sending)
             .accessibilityLabel(feed.isDemo ? "演示点赞动画，不发送真实互动" : (feed.platform == .codex ? "发送一次感谢" : "催更一次重置"))
-            .accessibilityValue(feed.count.map { $0.formatted() } ?? "读取中")
+            .accessibilityValue(feed.count.map { $0.formatted() } ?? (feed.realtimePaused ? "实时计数已暂停" : "读取中"))
             .help(feed.isDemo ? "仅本地演示，不发送真实互动" : (feed.platform == .codex ? "点击向原网站发送一次感谢" : "点击向追踪站发送一次催更"))
 
             Spacer(minLength: 0)
-            Circle().fill(feed.connected ? feed.heartColor : Color.gray).frame(width: 4, height: 4)
+            if feed.realtimePaused && !feed.isDemo {
+                Image(systemName: "pause.fill").foregroundStyle(.secondary)
+                    .help("轻量模式已暂停实时互动，点击爱心仍可发送一次")
+            } else {
+                Circle().fill(feed.connected ? feed.heartColor : Color.gray).frame(width: 4, height: 4)
+            }
             if feed.isDemo {
                 Text("演示").foregroundStyle(.secondary)
             } else {
@@ -433,7 +449,8 @@ struct ReactionBadge: View {
         } message: {
             Text("原网站暂时未确认，请稍后再试。不会自动重复提交。监测到的计数保持真实来源。")
         }
-        .help(feed.connected ? "原网站实时计数；爱心颜色区分当前平台" : "正在连接原网站，显示最近收到的计数")
+        .help(feed.realtimePaused ? "轻量模式已暂停实时互动，显示上次计数。点击爱心仍可发送一次。" :
+              (feed.connected ? "原网站实时计数，爱心颜色区分当前平台" : "正在连接原网站，显示最近收到的计数"))
     }
 }
 

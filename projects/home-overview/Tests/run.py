@@ -26,3 +26,11 @@ with tempfile.TemporaryDirectory(prefix='home-energy-tests-') as tmp:
     assert all(p.startswith('/api/states/sensor.') for p in requests)
 server.shutdown()
 print('PASS: exactly six state GETs, no redirects followed; no real HA account used')
+
+with tempfile.TemporaryDirectory(prefix='home-backdrop-tests-') as tmp:
+    binary = pathlib.Path(tmp) / 'backdrop'
+    sources = ['Model', 'DashboardData', 'OverviewService', 'ClimateHistory', 'DashboardView']
+    subprocess.run(['xcrun', 'swiftc', '-D', 'HOME_ENERGY_TESTING', '-parse-as-library',
+                    *(ROOT / 'Sources' / (name + '.swift') for name in sources),
+                    ROOT / 'Tests/BackdropTests.swift', '-o', binary], check=True)
+    subprocess.run([binary, ROOT / 'Resources/glass-ribbons.png'], check=True)

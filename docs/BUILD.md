@@ -26,6 +26,7 @@ xcrun swiftc -target arm64-apple-macosx14.0 -swift-version 5 -parse-as-library -
 
 - `projects/desktop-toolbox/Unified/Host` 管理设置窗口、菜单、卡片生命周期与布局。`Core` 提供模块间共享状态。
 - 各项目的 `Hosted/Module.swift` 将业务逻辑接入统一版。构建脚本启用 `UNIFIED_DESK`，根据模块的 include.txt 和 exclude.txt 选择依赖。保留旧入口用于追溯，独立版停止发布。
+- 2.0.9 起，ToolboxKit 中单品专用的布局与水面通信由 `#if !UNIFIED_DESK` 排除。构建器生成的 ModuleDefaults.swift 在卡片模块内部定义 `UserDefaults.standard` 访问器。每个模块的显式引用和默认参数都使用该卡片的偏好域。宿主测试会核对七个模块与主程序的偏好互相独立。
 - `shared/ToolboxKit` 提供公共类型、排列算法和 Sparkle 接口。实时监测按需使用随包的 arm64 版 macmon。
 
 发布请参阅[更新说明](UPDATES.md)。旧版多应用打包脚本不用于统一版。

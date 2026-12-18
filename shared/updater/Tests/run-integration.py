@@ -1,6 +1,7 @@
 """Real Sparkle update of throwaway apps on loopback, never a user's tool."""
 from pathlib import Path
 import argparse
+import atexit
 import functools
 import importlib.util
 import http.server
@@ -29,9 +30,21 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
 server=http.server.ThreadingHTTPServer(('127.0.0.1',0),functools.partial(QuietHandler,directory=ROOT))
 threading.Thread(target=server.serve_forever,daemon=True).start()
 port=server.server_address[1]
+def clear_fixture(identifier):
+    # Use only the random ID created by this run, including failed installations.
+    prefix = 'local.homeatlas.UpdaterFixture.'
+    if not identifier.startswith(prefix) or uuid.UUID(hex=identifier[len(prefix):]).hex != identifier[len(prefix):]:
+        raise ValueError('Unexpected fixture identifier')
+    target = Path.home()/'Library/Preferences'/(identifier+'.plist')
+    if target.is_file() and not target.is_symlink():
+        subprocess.run(['/usr/bin/defaults', 'delete', identifier], check=True)
+        if target.exists() and not target.is_symlink() and plistlib.loads(target.read_bytes()) == {}:
+            target.unlink()
+
 for scenario in ['valid','tampered-archive','tampered-feed']:
     folder=ROOT/scenario;folder.mkdir()
     bid='local.homeatlas.UpdaterFixture.'+uuid.uuid4().hex
+    atexit.register(clear_fixture, bid)
     def app(version,parent):
         a=parent/'UpdateFixture.app';(a/'Contents/MacOS').mkdir(parents=True)
         shutil.copy2(FIXTURE,a/'Contents/MacOS/Fixture')
