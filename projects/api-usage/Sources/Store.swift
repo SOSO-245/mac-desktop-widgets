@@ -612,11 +612,16 @@ struct Vault {
     }
     // Convert only at the presentation boundary. Amounts, limits and schedules stay native.
     var allowanceText: String? { creditSchedule.allowance().map { displayCurrency.text($0, "USD") } }
-    var estimateText: String? {
-        guard (defaults.string(forKey: "project") ?? "").isEmpty, snapshot.costs?.period == creditSchedule.period().id,
-              let spent = snapshot.costs?.value["USD"] else { return nil }
-        return creditSchedule.estimatedRemaining(spent: spent).map { displayCurrency.text($0, "USD") }
+    func remainingUSD(at now: Date) -> Decimal? {
+        guard (defaults.string(forKey: "project") ?? "").isEmpty,
+              let costs = snapshot.costs, costs.period == creditSchedule.period(now: now).id,
+              let spent = costs.value["USD"] else { return nil }
+        return creditSchedule.estimatedRemaining(spent: spent, now: now)
     }
+    func remainingText(at now: Date) -> String? {
+        remainingUSD(at: now).map { displayCurrency.text($0, "USD") }
+    }
+    var estimateText: String? { remainingText(at: Date()) }
 
     private func formattedAmounts(_ rows: [(String, Decimal)], using fx: DisplayCurrency) -> String {
         guard !rows.isEmpty else { return "—" }

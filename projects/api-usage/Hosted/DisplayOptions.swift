@@ -2,7 +2,7 @@
 import SwiftUI
 
 enum APIMetric: String, CaseIterable, Identifiable {
-    case openai, gemini, deepseek, siliconflow, siliconBill, tokens, gemini24h, gemini7d
+    case openaiRemaining, openai, gemini, deepseek, siliconflow, siliconBill, tokens, gemini24h, gemini7d
     var id: String { rawValue }
 
     static func legacy(in defaults: UserDefaults) -> Self {
@@ -19,6 +19,7 @@ enum APIMetric: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
+        case .openaiRemaining: return "OpenAI 估算余额"
         case .openai: return "OpenAI 本期费用"
         case .gemini: return "Gemini 赠金 / 预付"
         case .deepseek: return "DeepSeek 余额"
@@ -31,7 +32,7 @@ enum APIMetric: String, CaseIterable, Identifiable {
     }
     var provider: String {
         switch self {
-        case .openai, .tokens: return "openai"
+        case .openaiRemaining, .openai, .tokens: return "openai"
         case .gemini, .gemini24h, .gemini7d: return "gemini"
         case .deepseek: return "deepseek"
         case .siliconflow, .siliconBill: return "siliconflow"
@@ -39,7 +40,8 @@ enum APIMetric: String, CaseIterable, Identifiable {
     }
     var menuName: String {
         switch self {
-        case .openai: return "OpenAI"
+        case .openaiRemaining: return "OpenAI 估算余额"
+        case .openai: return "OpenAI 费用"
         case .gemini: return "Gemini"
         case .deepseek: return "DeepSeek"
         case .siliconflow: return "硅基"
@@ -54,6 +56,7 @@ enum APIMetric: String, CaseIterable, Identifiable {
 extension Store {
     func metricValue(_ metric: APIMetric, now: Date = Date()) -> String {
         switch metric {
+        case .openaiRemaining: return remainingText(at: now) ?? "—"
         case .openai: return costText
         case .gemini: return geminiPrimary
         case .deepseek: return balanceText
@@ -148,6 +151,8 @@ struct APIDisplayOptions: View {
                         .disabled(store.menuMetrics == [metric])
                     }
                 }
+                Text("估算余额按本期额度减美元费用计算，最低为 0。未填额度、缺少本期费用或筛选项目时显示「—」。")
+                    .font(.caption).foregroundStyle(.secondary)
                 Text("至少保留一项。要隐藏整组，请在“菜单栏显示聚合”中关闭 API 用量。")
                     .font(.caption).foregroundStyle(.secondary)
                 HStack {

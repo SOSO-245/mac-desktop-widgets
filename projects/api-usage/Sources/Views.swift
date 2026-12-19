@@ -43,7 +43,9 @@ struct Card: View {
     @AppStorage("selection") var selection = "openai"
     #endif
     private var openHelp: String {
-        "OpenAI " + store.periodLabel + " " + store.costs(using: .init()) + " · 点击查看官方用量"
+        let remaining = store.remainingUSD(at: Date()).map { DisplayCurrency().text($0, "USD") } ?? "—"
+        return "OpenAI 估算余额 " + remaining + " · " + store.periodLabel + " " + store.costs(using: .init()) +
+            "\n本期额度减美元费用，非官方余额。点击查看官方用量。"
     }
     private var deepHelp: String {
         "DeepSeek 余额 " + store.balances(using: .init()) + " · 点击查看官方账单"
@@ -129,13 +131,13 @@ struct Card: View {
         VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text("OpenAI · " + store.periodLabel + " ↗").font(.system(size: 13, weight: .semibold))
+                    Text("OpenAI · 估算余额 ↗").font(.system(size: 13, weight: .semibold))
                     Spacer(minLength: 4)
-                    Text(store.costText).font(.system(size: 23, weight: .medium, design: .rounded))
+                    Text(store.estimateText ?? "—").font(.system(size: 23, weight: .medium, design: .rounded))
                         .monospacedDigit().foregroundStyle(mint).lineLimit(1).minimumScaleFactor(0.55)
                 }.contentShape(Rectangle()).onTapGesture { openProvider("openai") }.help(openHelp)
                 HStack {
-                    creditSummary
+                    expenseSummary
                     Spacer(minLength: 2)
                     Text(store.snapshot.usage.map { compact($0.value.total) + " Token" } ?? "Token —")
                         .font(.system(size: 10)).foregroundStyle(muted)
@@ -206,9 +208,8 @@ struct Card: View {
         VStack(spacing: 6) {
             HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 1) {
-                    metric("OpenAI 消耗", store.costText, color: mint, provider: "openai", help: openHelp)
-                    if store.allowanceText != nil { creditSummary }
-                    else { stateLine(provider: "openai") }
+                    metric("OpenAI 估算余额", store.estimateText ?? "—", color: mint, provider: "openai", help: openHelp)
+                    expenseSummary
                     Spacer(minLength: 2)
                     metric(store.gemini.localEstimate != nil ? "Gemini 预估" : (store.gemini.grant == nil ? "Gemini 预付" : "Gemini 赠金"), store.geminiPrimary, color: store.geminiAlert == nil ? geminiBar : .red, provider: "gemini", help: geminiHelp)
                     Text(store.geminiDetail).font(.system(size: 8)).foregroundStyle(store.geminiAlert == nil ? muted : geminiBar).lineLimit(1).minimumScaleFactor(0.72)
@@ -257,11 +258,13 @@ struct Card: View {
         let deep = provider == "deepseek"
         let isSilicon = provider == "siliconflow"
         let googleTokens = metric == .gemini24h || metric == .gemini7d
+        let remaining = metric == .openaiRemaining
         let title = metric == .gemini ? "Gemini · " + store.geminiTitle : metric.label
         let value = store.metricValue(metric)
         #else
         let isSilicon = false
         let googleTokens = false
+        let remaining = false
         let google = selection == "gemini"
         let deep = selection == "deepseek"
         let provider = google ? "gemini" : deep ? "deepseek" : "openai"
@@ -287,13 +290,21 @@ struct Card: View {
                 } else if google {
                     Text(store.geminiDetail).font(.system(size: 8)).foregroundStyle(store.geminiAlert == nil ? muted : geminiBar).lineLimit(1).minimumScaleFactor(0.7)
                         .onTapGesture { openProvider("gemini") }.help(geminiHelp)
-                } else { creditSummary }
+                } else if remaining { expenseSummary }
+                else { creditSummary }
                 UsageBars(store: store, height: 21, narrow: true)
             }
             Spacer(minLength: 0)
             Text(store.preview ? "示例数据" : googleTokens ? "查看 Google 用量设置" : google ? "点击核对赠金与预付" : "点击查看官方账单")
                 .font(.system(size: 8)).foregroundStyle(muted).onTapGesture { openProvider(provider) }
         }
+    }
+    private var expenseSummary: some View {
+        let amount = store.costText
+        let note = store.allowanceText.map { "额度 " + $0 } ?? "请设置额度"
+        return Text("\(store.periodLabel) \(amount) · \(note)")
+            .font(.system(size: 8)).foregroundStyle(muted).lineLimit(1).minimumScaleFactor(0.68)
+            .help(openHelp).onTapGesture { openProvider("openai") }
     }
     @ViewBuilder var creditSummary:some View {
         if let allowance=store.allowanceText {
@@ -358,9 +369,10 @@ struct SettingsPanel: View {
                             Button("移除连接", role: .destructive) { store.remove("openai") }.disabled(!store.hasOpenAI || store.refreshing)
                             Spacer(); Link("官方用量控制台 ↗", destination: URL(string: "https://platform.openai.com/usage")!)
                         }
-                        Text("\(store.periodLabel)：\(store.costText)    官方余额：官网查询").font(.headline)
+                        Text("估算余额 \(store.estimateText ?? "—")    \(store.periodLabel) \(store.costText)").font(.headline)
                         if store.displayCurrency.code != "original" {
-                            Text("原币费用 " + store.costs(using: .init())).font(.caption).foregroundStyle(.secondary)
+                            let raw = store.remainingUSD(at: Date()).map { DisplayCurrency().text($0, "USD") } ?? "—"
+                            Text("原币估算余额 " + raw + " · 费用 " + store.costs(using: .init())).font(.caption).foregroundStyle(.secondary)
                         }
                         GroupBox("统计周期与到账额度") {
                             VStack(alignment:.leading,spacing:10) {

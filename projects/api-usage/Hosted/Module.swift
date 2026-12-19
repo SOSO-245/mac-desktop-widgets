@@ -65,7 +65,7 @@ import DeskCore
         if context.preview {
             return AnyView(GroupBox("API 用量 · 示例数据") {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("OpenAI · " + store.costText)
+                    Text("OpenAI 估算余额 " + (store.estimateText ?? "—") + " · 费用 " + store.costText)
                     Text("Gemini · " + store.geminiPrimary)
                     Text("DeepSeek · " + store.balanceText)
                     Text("硅基流动 · " + store.siliconBalanceText)
