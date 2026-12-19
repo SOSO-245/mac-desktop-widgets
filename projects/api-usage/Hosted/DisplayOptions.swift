@@ -19,12 +19,12 @@ enum APIMetric: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .openaiRemaining: return "OpenAI 估算余额"
+        case .openaiRemaining: return APIBalanceLabel.openAI
         case .openai: return "OpenAI 本期费用"
-        case .gemini: return "Gemini 赠金 / 预付"
-        case .deepseek: return "DeepSeek 余额"
-        case .siliconflow: return "硅基流动余额"
-        case .siliconBill: return "硅基流动本月账单"
+        case .gemini: return APIBalanceLabel.gemini
+        case .deepseek: return APIBalanceLabel.deepSeek
+        case .siliconflow: return APIBalanceLabel.silicon
+        case .siliconBill: return "硅基流动 本月账单"
         case .tokens: return "OpenAI 本期 Token"
         case .gemini24h: return "Gemini 24 小时 Token"
         case .gemini7d: return "Gemini 7 天 Token"
@@ -36,19 +36,6 @@ enum APIMetric: String, CaseIterable, Identifiable {
         case .gemini, .gemini24h, .gemini7d: return "gemini"
         case .deepseek: return "deepseek"
         case .siliconflow, .siliconBill: return "siliconflow"
-        }
-    }
-    var menuName: String {
-        switch self {
-        case .openaiRemaining: return "OpenAI 估算余额"
-        case .openai: return "OpenAI 费用"
-        case .gemini: return "Gemini"
-        case .deepseek: return "DeepSeek"
-        case .siliconflow: return "硅基"
-        case .siliconBill: return "硅基月账"
-        case .tokens: return "OpenAI T"
-        case .gemini24h: return "Gemini 24h T"
-        case .gemini7d: return "Gemini 7d T"
         }
     }
 }
@@ -77,7 +64,7 @@ extension Store {
         var runs = [DeskMenuRun]()
         for metric in menuMetrics {
             if !runs.isEmpty { runs.append(DeskMenuRun(" · ", .separator)) }
-            runs.append(DeskMenuRun(metric.menuName + " " + metricValue(metric, now: now), .mint))
+            runs.append(DeskMenuRun(metric.label + " " + metricValue(metric, now: now), .mint))
         }
         return runs
     }
@@ -151,7 +138,7 @@ struct APIDisplayOptions: View {
                         .disabled(store.menuMetrics == [metric])
                     }
                 }
-                Text("估算余额按本期额度减美元费用计算，最低为 0。未填额度、缺少本期费用或筛选项目时显示「—」。")
+                Text("OpenAI 余额按本期额度减美元费用计算，最低为 0，非官方账户余额。未填额度、缺少本期费用或筛选项目时显示「—」。")
                     .font(.caption).foregroundStyle(.secondary)
                 Text("至少保留一项。要隐藏整组，请在“菜单栏显示聚合”中关闭 API 用量。")
                     .font(.caption).foregroundStyle(.secondary)

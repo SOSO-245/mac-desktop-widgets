@@ -2,6 +2,13 @@ import SwiftUI
 import AppKit
 import ServiceManagement
 
+enum APIBalanceLabel {
+    static let openAI = "OpenAI 余额"
+    static let gemini = "Gemini 余额"
+    static let deepSeek = "DeepSeek 余额"
+    static let silicon = "硅基流动 余额"
+}
+
 let mint = Color(red: 0.35, green: 1, blue: 0.77)
 let muted = Color(red: 0.66, green: 0.75, blue: 0.85)
 
@@ -44,7 +51,7 @@ struct Card: View {
     #endif
     private var openHelp: String {
         let remaining = store.remainingUSD(at: Date()).map { DisplayCurrency().text($0, "USD") } ?? "—"
-        return "OpenAI 估算余额 " + remaining + " · " + store.periodLabel + " " + store.costs(using: .init()) +
+        return "OpenAI 余额 " + remaining + " · " + store.periodLabel + " " + store.costs(using: .init()) +
             "\n本期额度减美元费用，非官方余额。点击查看官方用量。"
     }
     private var deepHelp: String {
@@ -131,7 +138,7 @@ struct Card: View {
         VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text("OpenAI · 估算余额 ↗").font(.system(size: 13, weight: .semibold))
+                    Text(APIBalanceLabel.openAI + " ↗").font(.system(size: 13, weight: .semibold))
                     Spacer(minLength: 4)
                     Text(store.estimateText ?? "—").font(.system(size: 23, weight: .medium, design: .rounded))
                         .monospacedDigit().foregroundStyle(mint).lineLimit(1).minimumScaleFactor(0.55)
@@ -146,8 +153,8 @@ struct Card: View {
             }
             Rectangle().fill(.white.opacity(0.15)).frame(height: 0.5)
             HStack(alignment: .firstTextBaseline) {
-                Text("Gemini · " + store.geminiTitle + " ↗").font(.system(size: 13, weight: .semibold)).fixedSize()
-                Text(store.geminiDetail).font(.system(size: 9)).foregroundStyle(store.geminiAlert == nil ? muted : geminiBar).lineLimit(1).minimumScaleFactor(0.76)
+                Text(APIBalanceLabel.gemini + " ↗").font(.system(size: 13, weight: .semibold)).fixedSize()
+                Text(geminiCaption).font(.system(size: 9)).foregroundStyle(store.geminiAlert == nil ? muted : geminiBar).lineLimit(1).minimumScaleFactor(0.76)
                 Spacer(minLength: 3)
                 Text(store.geminiPrimary).font(.system(size: 23, weight: .medium, design: .rounded))
                     .monospacedDigit().foregroundStyle(store.geminiAlert == nil ? geminiBar : .red).lineLimit(1).minimumScaleFactor(0.45)
@@ -155,7 +162,7 @@ struct Card: View {
             UsageBars(store: store, height: 36)
             HStack(alignment: .top, spacing: 14) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("DeepSeek · 余额 ↗").font(.system(size: 12, weight: .semibold))
+                    Text(APIBalanceLabel.deepSeek + " ↗").font(.system(size: 12, weight: .semibold))
                     Text(store.balanceText).font(.system(size: 21, weight: .medium, design: .rounded)).monospacedDigit().foregroundStyle(.cyan).lineLimit(1).minimumScaleFactor(0.52)
                     stateLine(provider: "deepseek")
                     Spacer(minLength: 1)
@@ -164,7 +171,7 @@ struct Card: View {
                     .contentShape(Rectangle()).onTapGesture { openProvider("deepseek") }.help(deepHelp)
                 Rectangle().fill(.white.opacity(0.13)).frame(width: 0.5)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("硅基流动 · 余额 ↗").font(.system(size: 12, weight: .semibold))
+                    Text(APIBalanceLabel.silicon + " ↗").font(.system(size: 12, weight: .semibold))
                     Text(store.siliconBalanceText).font(.system(size: 21, weight: .medium, design: .rounded)).monospacedDigit().foregroundStyle(.cyan).lineLimit(1).minimumScaleFactor(0.52)
                     HStack(spacing: 4) {
                         Circle().fill(store.displayedSilicon.siliconBalance == nil ? Color.gray : .orange).frame(width: 4,height: 4)
@@ -178,6 +185,11 @@ struct Card: View {
             }.frame(maxHeight: .infinity)
             HStack { Circle().fill(store.preview ? .orange : mint).frame(width: 4, height: 4); Text(store.preview ? "示例数据" : store.periodRange); Spacer(); Button("设置连接", action: settings).buttonStyle(.plain).foregroundStyle(.cyan) }.font(.system(size: 9)).foregroundStyle(muted)
         }.frame(maxHeight: .infinity, alignment: .topLeading)
+    }
+    private var geminiCaption: String {
+        guard store.gemini.grant != nil || store.gemini.balance != nil else { return store.geminiDetail }
+        let kind = store.gemini.prepaidDecrease != nil ? "已用预付" : store.geminiTitle
+        return kind + " · " + store.geminiDetail
     }
     private var geminiHelp: String {
         var lines = [String]()
@@ -208,19 +220,19 @@ struct Card: View {
         VStack(spacing: 6) {
             HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 1) {
-                    metric("OpenAI 估算余额", store.estimateText ?? "—", color: mint, provider: "openai", help: openHelp)
+                    metric(APIBalanceLabel.openAI, store.estimateText ?? "—", color: mint, provider: "openai", help: openHelp)
                     expenseSummary
                     Spacer(minLength: 2)
-                    metric(store.gemini.localEstimate != nil ? "Gemini 预估" : (store.gemini.grant == nil ? "Gemini 预付" : "Gemini 赠金"), store.geminiPrimary, color: store.geminiAlert == nil ? geminiBar : .red, provider: "gemini", help: geminiHelp)
-                    Text(store.geminiDetail).font(.system(size: 8)).foregroundStyle(store.geminiAlert == nil ? muted : geminiBar).lineLimit(1).minimumScaleFactor(0.72)
+                    metric(APIBalanceLabel.gemini, store.geminiPrimary, color: store.geminiAlert == nil ? geminiBar : .red, provider: "gemini", help: geminiHelp)
+                    Text(geminiCaption).font(.system(size: 8)).foregroundStyle(store.geminiAlert == nil ? muted : geminiBar).lineLimit(1).minimumScaleFactor(0.72)
                         .onTapGesture { openProvider("gemini") }.help(geminiHelp)
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 Rectangle().fill(.white.opacity(0.16)).frame(width: 0.6)
                 VStack(alignment: .leading, spacing: 1) {
-                    metric("DeepSeek 余额", store.balanceText, color: .cyan, provider: "deepseek", help: deepHelp)
+                    metric(APIBalanceLabel.deepSeek, store.balanceText, color: .cyan, provider: "deepseek", help: deepHelp)
                     stateLine(provider: "deepseek")
                     Spacer(minLength: 2)
-                    metric("硅基流动 余额", store.siliconBalanceText,
+                    metric(APIBalanceLabel.silicon, store.siliconBalanceText,
                            color: .cyan, provider: "siliconflow", help: siliconHelp)
                     Text(siliconCaption)
                         .font(.system(size: 8)).foregroundStyle(muted).minimumScaleFactor(0.75).lineLimit(1)
@@ -259,7 +271,7 @@ struct Card: View {
         let isSilicon = provider == "siliconflow"
         let googleTokens = metric == .gemini24h || metric == .gemini7d
         let remaining = metric == .openaiRemaining
-        let title = metric == .gemini ? "Gemini · " + store.geminiTitle : metric.label
+        let title = metric.label
         let value = store.metricValue(metric)
         #else
         let isSilicon = false
@@ -288,7 +300,7 @@ struct Card: View {
                     Text(store.gemini.trend.map { "同步于 " + $0.date.formatted(date: .omitted, time: .shortened) } ?? "暂无统计")
                         .font(.system(size: 9)).foregroundStyle(muted)
                 } else if google {
-                    Text(store.geminiDetail).font(.system(size: 8)).foregroundStyle(store.geminiAlert == nil ? muted : geminiBar).lineLimit(1).minimumScaleFactor(0.7)
+                    Text(geminiCaption).font(.system(size: 8)).foregroundStyle(store.geminiAlert == nil ? muted : geminiBar).lineLimit(1).minimumScaleFactor(0.7)
                         .onTapGesture { openProvider("gemini") }.help(geminiHelp)
                 } else if remaining { expenseSummary }
                 else { creditSummary }
@@ -310,9 +322,9 @@ struct Card: View {
         if let allowance=store.allowanceText {
             let period = String(store.periodLabel.prefix(2))
             let remaining = store.estimateText ?? "—"
-            Text("\(period)额度 \(allowance) · 估算余 \(remaining)")
+            Text("\(period)额度 \(allowance) · 余额 \(remaining)")
                 .font(.system(size:8)).foregroundStyle(muted).lineLimit(1).minimumScaleFactor(0.7)
-                .help("手动额度减去本期官方费用，非官方账户余额；不计算其他余额、退款或抵扣规则。项目筛选时不估算。")
+                .help("手动额度减去本期官方费用，非官方账户余额；不计算其他余额、退款或抵扣规则。项目筛选时不显示余额。")
         }
     }
     func stateLine(provider: String) -> some View {
@@ -369,15 +381,15 @@ struct SettingsPanel: View {
                             Button("移除连接", role: .destructive) { store.remove("openai") }.disabled(!store.hasOpenAI || store.refreshing)
                             Spacer(); Link("官方用量控制台 ↗", destination: URL(string: "https://platform.openai.com/usage")!)
                         }
-                        Text("估算余额 \(store.estimateText ?? "—")    \(store.periodLabel) \(store.costText)").font(.headline)
+                        Text("OpenAI 余额 \(store.estimateText ?? "—")    \(store.periodLabel) \(store.costText)").font(.headline)
                         if store.displayCurrency.code != "original" {
                             let raw = store.remainingUSD(at: Date()).map { DisplayCurrency().text($0, "USD") } ?? "—"
-                            Text("原币估算余额 " + raw + " · 费用 " + store.costs(using: .init())).font(.caption).foregroundStyle(.secondary)
+                            Text("原币余额 " + raw + " · 费用 " + store.costs(using: .init())).font(.caption).foregroundStyle(.secondary)
                         }
                         GroupBox("统计周期与到账额度") {
                             VStack(alignment:.leading,spacing:10) {
                                 Stepper("每月 \(creditDraft.startDay) 日开始新周期",value:$creditDraft.startDay,in:1...31)
-                                TextField("之后每期额度（USD；留空不估算）",text:$creditDraft.regularUSD)
+                                TextField("之后每期额度（USD；留空不显示余额）",text:$creditDraft.regularUSD)
                                 Toggle("首次到账单独设置",isOn:$creditDraft.firstEnabled)
                                 if creditDraft.firstEnabled {
                                     DatePicker("首次到账日",selection:$creditDraft.firstStart,in:...Date(),displayedComponents:.date)
@@ -386,14 +398,14 @@ struct SettingsPanel: View {
                                 }
                                 Text("当前已保存："+store.periodRange).font(.caption).foregroundStyle(.secondary)
                                 if let allowance=store.allowanceText {
-                                    Text("本期手动额度："+allowance+" · 估算剩余："+(store.estimateText ?? "—")).font(.callout)
+                                    Text("本期手动额度："+allowance+" · 余额："+(store.estimateText ?? "—")).font(.callout)
                                 }
                                 HStack {
                                     Button("保存周期并重新统计") {store.saveCreditSchedule(creditDraft);changed()}
                                         .disabled(store.refreshing || !creditDraft.valid)
                                     Link("官网余额 / Credit grants ↗",destination:URL(string:"https://platform.openai.com/settings/organization/billing/credit-grants")!)
                                 }
-                                Text("按 UTC 自然日累计；首日包含当天到账前的消费。首次额度只用于首次周期，后续按每期额度重新计算，不滚存。估算剩余并非官方余额，不包含退款或抵扣优先级；账单有延迟时以官网为准。项目筛选时不显示额度剩余估算。").font(.caption).foregroundStyle(.secondary)
+                                Text("按 UTC 自然日累计；首日包含当天到账前的消费。首次额度只用于首次周期，后续按每期额度重新计算，不滚存。显示值并非官方余额，不包含退款或抵扣优先级；账单有延迟时以官网为准。项目筛选时不显示余额。").font(.caption).foregroundStyle(.secondary)
                             }.padding(8)
                         }
                         CostChart(points: store.snapshot.costHistory?.value ?? [], height: 72, fx: store.displayCurrency)

@@ -65,10 +65,10 @@ import DeskCore
         if context.preview {
             return AnyView(GroupBox("API 用量 · 示例数据") {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("OpenAI 估算余额 " + (store.estimateText ?? "—") + " · 费用 " + store.costText)
-                    Text("Gemini · " + store.geminiPrimary)
-                    Text("DeepSeek · " + store.balanceText)
-                    Text("硅基流动 · " + store.siliconBalanceText)
+                    Text(APIBalanceLabel.openAI + " " + (store.estimateText ?? "—") + " · 费用 " + store.costText)
+                    Text(APIBalanceLabel.gemini + " " + store.geminiPrimary)
+                    Text(APIBalanceLabel.deepSeek + " " + store.balanceText)
+                    Text(APIBalanceLabel.silicon + " " + store.siliconBalanceText)
                     Text("预览使用示例数据，不读取连接信息。").foregroundStyle(.secondary)
                 }.padding().frame(maxWidth: .infinity, alignment: .leading)
             })
