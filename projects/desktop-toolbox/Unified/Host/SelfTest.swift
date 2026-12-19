@@ -125,6 +125,30 @@ import CardAPI
                 "restore system colors")
         require(renderer.apply(line, to: button) && renderer.last == line, "restore original colors")
 
+        let first = "OpenAI ¥1,234,567.89"
+        let second = "Gemini JP¥123,456,789.01"
+        let third = "硅基流动 ¥987,654.32"
+        api.setMenuRuns { [DeskMenuRun(first, .mint)] }
+        let single = MenuLine([MenuSummary.read(.api, card: api)], palette: original)
+        require(single.parts.last?.text == first, "single API amount retains decimals")
+        api.setMenuRuns { [DeskMenuRun(first, .mint), DeskMenuRun(" · ", .separator),
+                           DeskMenuRun(second, .mint), DeskMenuRun(" · ", .separator), DeskMenuRun(third, .mint)] }
+        let fullAPI = [first, second, third].joined(separator: " · ")
+        var apiPalette = original
+        apiPalette.select(Module.api.rawValue, 0xABCDEF)
+        let metrics = MenuSummary.read(.api, card: api)
+        let multi = MenuLine([metrics, items[2], items[4], items[5]], palette: apiPalette)
+        require(api.status() == fullAPI && multi.parts.map(\.text).joined() == " " + fullAPI + "  ·  3500 W  ·  125 ms +1",
+                "all API metrics share a single card slot with no partial amounts")
+        require(multi.parts.prefix(6).map(\.color) == [nil, 0xABCDEF, nil, 0xABCDEF, nil, 0xABCDEF],
+                "API separators retain system color")
+        require(renderer.apply(multi, to: button) && button.toolTip?.contains(fullAPI) == true
+                && !renderer.apply(multi, to: button), "complete API tooltip and duplicate suppression")
+        let overflow = MenuLine([dual, items[2], items[4], metrics], palette: original)
+        require(renderer.apply(overflow, to: button) && button.toolTip?.contains(fullAPI) == true
+                && !button.attributedTitle.string.contains(first), "overflow API remains available in tooltip")
+        require(renderer.apply(system, to: button) && button.toolTip?.contains(first) == false, "clear API tooltip")
+
         var remembered = MenuPalette()
         remembered.select(MenuPalette.icon, 0x123456)
         remembered.select(MenuPalette.icon, MenuPalette.system)
@@ -239,7 +263,18 @@ import CardAPI
             item.desk.toggleLock()
             require(item.panel.locked,"lock "+key.name)
             item.desk.showSettings()
-            require(host.section == key.section,"routing "+key.name)
+            require(host.section == key.section && host.focus == key,"routing "+key.name)
+            if key == .api {
+                host.edit(key) { $0.inBar = true }
+                var callbacks = 0
+                host.onMenuChange = { callbacks += 1 }
+                item.desk.menuChanged()
+                require(callbacks == 1, "API settings refresh menu immediately")
+                host.edit(key) { $0.inBar = false }
+                item.desk.menuChanged()
+                require(callbacks == 2, "disabled API menu does not refresh on settings changes")
+                host.onMenuChange = {}
+            }
             print("PASS "+key.name)
         }
         require(Set(DeskSignals.shared.frames.keys) == names, "seven in-process frames")

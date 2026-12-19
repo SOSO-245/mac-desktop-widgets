@@ -27,6 +27,8 @@ import ToolboxKit
     public var present: () -> Void = {}
     public var lockChanged: () -> Void = {}
     public var redraw: () -> Void = {}
+    /// User-edited menu settings can refresh the summary without polling the service.
+    public var menuChanged: () -> Void = {}
     public init(id: String, preview: Bool, defaults: UserDefaults) {
         self.id = id
         self.preview = preview

@@ -9,7 +9,24 @@ struct UsageBars: View {
     var narrow = false
     @AppStorage("chartRange") private var range = "24h"
 
-    private var hourly: Bool { range == "24h" }
+    // When the primary number is a Gemini Token window, keep its graph in the same window.
+    private var tokenRange: Bool? {
+        #if UNIFIED_DESK
+        if narrow && store.smallMetric == .gemini24h { return true }
+        if narrow && store.smallMetric == .gemini7d { return false }
+        #endif
+        return nil
+    }
+    private var hourly: Bool { tokenRange ?? (range == "24h") }
+    private func setHourly(_ value: Bool) {
+        #if UNIFIED_DESK
+        if tokenRange != nil {
+            store.setSmallMetric(value ? .gemini24h : .gemini7d)
+            return
+        }
+        #endif
+        range = value ? "24h" : "7d"
+    }
     private var record: Record<[UsagePoint]>? { hourly ? store.snapshot.hourly : store.snapshot.weekly }
     private var openError: Bool { store.errors[hourly ? "history24" : "history7"] != nil || store.errors["openai"] != nil }
     private var googleError: Bool {
@@ -45,7 +62,7 @@ struct UsageBars: View {
             Circle().fill(color).frame(width: 5, height: 5)
             Text(name)
             if let weekHint {
-                Button(narrow ? "7天↗" : weekHint) { range = "7d" }
+                Button(narrow ? "7天↗" : weekHint) { setHourly(false) }
                     .buttonStyle(.plain).foregroundStyle(.cyan)
                     .accessibilityLabel("Gemini " + weekHint + " Token，查看 7 天")
                     .help("24 小时内没有 Gemini 读数，点击查看 7 天统计")
@@ -72,7 +89,7 @@ struct UsageBars: View {
                 legend("Gemini", geminiBar, total: window.geminiTotal, warning: googleError || google?.value.note != nil,
                        date: google?.date, empty: googleEmptyText, weekHint: weekHint)
                 Spacer(minLength: 0)
-                Button { range = hourly ? "7d" : "24h" } label: {
+                Button { setHourly(!hourly) } label: {
                     HStack(spacing: 3) {
                         Text(narrow ? (hourly ? "24h" : "7d") : (hourly ? "24小时" : "7天"))
                         Image(systemName: "arrow.left.arrow.right")

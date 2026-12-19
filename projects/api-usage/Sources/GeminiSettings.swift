@@ -148,7 +148,10 @@ private struct GeminiAmountEditor: View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 8) {
                 Text(label).font(.headline)
-                Text(record?.value.displayText ?? "—").font(.headline).monospacedDigit()
+                Text(store.geminiText(record?.value, estimated: false)).font(.headline).monospacedDigit()
+                if let raw = record?.value, store.displayCurrency.converted(raw.amount, raw.currency).code != raw.currency {
+                    Text("原币 " + raw.displayText).font(.caption).foregroundStyle(.secondary)
+                }
                 if let r = record {
                     Text((r.period == "studio" ? "官网读取 " : "手动导入 ") + r.date.formatted()).font(.caption).foregroundStyle(.secondary)
                 }
@@ -211,15 +214,15 @@ private struct GoogleEstimateEditor: View {
         VStack(alignment:.leading,spacing:8) {
             HStack {
                 VStack(alignment:.leading,spacing:4) {
-                    Text("赠金 " + (store.gemini.shownGrant?.shortEstimate ?? "—"))
+                    Text("赠金 " + store.geminiText(store.gemini.shownGrant))
                         .font(.headline).monospacedDigit()
-                    Text("预付 " + (store.gemini.shownPrepay?.shortEstimate ?? "—"))
+                    Text("预付 " + store.geminiText(store.gemini.shownPrepay))
                 }
                 Spacer()
                 if let amount = store.gemini.localEstimate {
                     VStack(alignment:.trailing,spacing:4) {
                         Text("校准后估算消耗")
-                        Text(GeminiBalance(amount:amount,currency:store.gemini.grant?.value.currency ?? "JPY").shortEstimate)
+                        Text(store.geminiText(GeminiBalance(amount: amount, currency: store.gemini.grant?.value.currency ?? "JPY")))
                             .font(.headline).monospacedDigit()
                     }
                 } else { Text("上次确认值").foregroundStyle(.secondary) }

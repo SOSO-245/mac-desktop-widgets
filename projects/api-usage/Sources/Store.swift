@@ -92,6 +92,11 @@ struct Vault {
     var geminiCacheURL: URL { cache.deletingLastPathComponent().appendingPathComponent("gemini.json") }
     @Published var message = ""
     let defaults: UserDefaults
+    @Published var displayCurrency: DisplayCurrency
+    #if UNIFIED_DESK
+    @Published var menuMetrics: [APIMetric]
+    @Published var smallMetric: APIMetric
+    #endif
     var onChange: (() -> Void)?
     private var keys: [String: String] = [:]
     // persist() always encodes snapshot, even when unrelated providers refresh.
@@ -131,6 +136,11 @@ struct Vault {
     init(preview: Bool = false, dataFolder: URL? = nil, defaults: UserDefaults = .standard) {
         self.preview = preview
         self.defaults = defaults
+        displayCurrency = DisplayCurrency(defaults: defaults)
+        #if UNIFIED_DESK
+        menuMetrics = APIMetric.menu(in: defaults)
+        smallMetric = APIMetric.small(in: defaults)
+        #endif
         #if UNIFIED_DESK
         let folderName = "DesktopSuite/APIUsageCard"
         #else
@@ -600,14 +610,33 @@ struct Vault {
         let p=creditSchedule.period();let f=DateFormatter();f.timeZone=TimeZone(secondsFromGMT:0);f.dateFormat="yyyy-MM-dd"
         return f.string(from:p.start)+" → "+f.string(from:p.nextStart)+" · UTC"
     }
-    var allowanceText:String? {creditSchedule.allowance().map{money($0,"USD")}}
-    var estimateText:String? {
-        guard (defaults.string(forKey:"project") ?? "").isEmpty,snapshot.costs?.period==creditSchedule.period().id,
-              let spent=snapshot.costs?.value["USD"] else{return nil}
-        return creditSchedule.estimatedRemaining(spent:spent).map{money($0,"USD")}
+    // Convert only at the presentation boundary. Amounts, limits and schedules stay native.
+    var allowanceText: String? { creditSchedule.allowance().map { displayCurrency.text($0, "USD") } }
+    var estimateText: String? {
+        guard (defaults.string(forKey: "project") ?? "").isEmpty, snapshot.costs?.period == creditSchedule.period().id,
+              let spent = snapshot.costs?.value["USD"] else { return nil }
+        return creditSchedule.estimatedRemaining(spent: spent).map { displayCurrency.text($0, "USD") }
     }
-    var costText: String { snapshot.costs.map { $0.value.sorted(by: { $0.key < $1.key }).map { money($0.value, $0.key) }.joined(separator: " / ") } ?? "—" }
-    var balanceText: String { snapshot.balances.map { $0.value.map { money($0.total, $0.currency) }.joined(separator: " / ") } ?? "—" }
+
+    private func formattedAmounts(_ rows: [(String, Decimal)], using fx: DisplayCurrency) -> String {
+        guard !rows.isEmpty else { return "—" }
+        let distinguish = rows.count > 1 && fx.code != "original"
+        return rows.map { code, amount in
+            (distinguish ? code + " " : "") + fx.text(amount, code)
+        }.joined(separator: " / ")
+    }
+    func costs(using fx: DisplayCurrency) -> String {
+        formattedAmounts(snapshot.costs?.value.sorted { $0.key < $1.key }.map { ($0.key, $0.value) } ?? [], using: fx)
+    }
+    func balances(using fx: DisplayCurrency) -> String {
+        formattedAmounts(snapshot.balances?.value.map { ($0.currency, $0.total) } ?? [], using: fx)
+    }
+    var costText: String { costs(using: displayCurrency) }
+    var balanceText: String { balances(using: displayCurrency) }
+    func siliconText(_ record: Record<SiliconAmount>?) -> String {
+        record.map { displayCurrency.text($0.value.amount, $0.value.currency) } ?? "—"
+    }
+    var siliconBalanceText: String { siliconText(displayedSilicon.siliconBalance) }
     var siliconCurrentBill: Record<SiliconAmount>? {
         guard displayedSilicon.siliconMonthly?.period == SiliconPageReading.currentMonth() else { return nil }
         return displayedSilicon.siliconMonthly

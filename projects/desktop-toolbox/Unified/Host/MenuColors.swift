@@ -78,17 +78,24 @@ struct MenuLine: Equatable {
     }
     private(set) var parts = [Part]()
     private(set) var icon: Int?
+    private(set) var apiDetail: String?
 
     init(_ summaries: [MenuSummary], palette: MenuPalette) {
         var shown = 0
         var resetColor: Int?
         for summary in summaries where summary.runs.contains(where: { !$0.text.isEmpty }) {
+            if summary.key == .api { apiDetail = summary.runs.map(\.text).joined() }
             shown += 1
             guard shown <= 3 else { continue }
             parts.append(Part(shown == 1 ? " " : "  ·  "))
             for run in summary.runs where !run.text.isEmpty {
                 let tint = palette.color(summary.key, run.tone)
                 if summary.key == .codex && run.tone != .separator && resetColor == nil { resetColor = tint }
+                // API runs contain complete monetary amounts. Never cut a number at a character limit.
+                if summary.key == .api {
+                    parts.append(Part(run.text, tint))
+                    continue
+                }
                 // Cap long labels individually so a second countdown or a delay isn't cut off.
                 let limit = summary.runs.count == 1 ? 18 : (summary.key == .codex ? 24 : 12)
                 var text = String(run.text.prefix(limit))
@@ -124,6 +131,10 @@ struct MenuLine: Equatable {
 
     @discardableResult func apply(_ line: MenuLine, to button: NSButton) -> Bool {
         guard last != line else { return false }
+        if last == nil || last?.apiDetail != line.apiDetail {
+            let hint = "桌面工具箱 · 左键设置，右键开关卡片"
+            button.toolTip = line.apiDetail.map { hint + "\n" + $0 } ?? hint
+        }
         if last == nil || last?.icon != line.icon { button.image = line.image() }
         if last?.parts != line.parts {
             button.attributedTitle = line.title(font: button.font ?? .menuBarFont(ofSize: 0))

@@ -210,3 +210,72 @@ func compact(_ n: Int64) -> String {
     if n >= 1000 { return String(format: "%.1fK", Double(n) / 1000) }
     return String(n)
 }
+
+/// Display-only rates in units per USD. Billing, calibration and alerts use the original amounts.
+struct DisplayCurrency: Equatable {
+    let code: String
+    let cny: Decimal
+    let jpy: Decimal
+
+    init(code: String = "original", cny: Decimal = 7, jpy: Decimal = 160) {
+        self.code = ["CNY", "USD", "JPY"].contains(code) ? code : "original"
+        self.cny = Self.valid(cny) ? cny : 7
+        self.jpy = Self.valid(jpy) ? jpy : 160
+    }
+
+    init(defaults: UserDefaults) {
+        self.init(code: defaults.string(forKey: "apiDisplayCurrency") ?? "original",
+                  cny: defaults.string(forKey: "apiUSDToCNY").flatMap(Self.parseRate) ?? 7,
+                  jpy: defaults.string(forKey: "apiUSDToJPY").flatMap(Self.parseRate) ?? 160)
+    }
+
+    private static func valid(_ rate: Decimal) -> Bool {
+        rate.isFinite && rate > 0 && rate <= 1_000_000 && rate.exponent >= -6
+    }
+
+    static func parseRate(_ text: String) -> Decimal? {
+        // Decimal(string:) alone accepts a valid prefix even when followed by junk.
+        guard text.wholeMatch(of: #/[0-9]{1,7}(\.[0-9]{1,6})?/#) != nil,
+              let rate = Decimal(string: text, locale: Locale(identifier: "en_US_POSIX")),
+              valid(rate) else { return nil }
+        return rate
+    }
+
+    private func perDollar(_ currency: String) -> Decimal? {
+        switch currency {
+        case "USD": return 1
+        case "CNY": return cny
+        case "JPY": return jpy
+        default: return nil
+        }
+    }
+
+    func converted(_ value: Decimal, _ source: String) -> (value: Decimal, code: String) {
+        guard source != code, let to = perDollar(code), let from = perDollar(source) else {
+            return (value, source)
+        }
+        // Multiply first to avoid rounding the intermediate USD value.
+        let result = value * to / from
+        return result.isFinite ? (result, code) : (value, source)
+    }
+
+    private static let style = Decimal.FormatStyle.number.locale(Locale(identifier: "en_US"))
+        .precision(.fractionLength(2)).rounded(rule: .toNearestOrAwayFromZero)
+
+    func text(_ value: Decimal, _ source: String) -> String {
+        let amount = converted(value, source)
+        guard amount.value.isFinite else { return "—" }
+        let prefix: String
+        switch amount.code {
+        case "USD": prefix = "$"
+        case "CNY": prefix = "¥"
+        case "JPY": prefix = "JP¥"
+        default: prefix = amount.code + " "
+        }
+        let magnitude = abs(amount.value)
+        if magnitude > 0 && magnitude < Decimal(sign: .plus, exponent: -2, significand: 1) {
+            return (amount.value < 0 ? ">-" : "<") + prefix + "0.01"
+        }
+        return (amount.value < 0 ? "-" : "") + prefix + magnitude.formatted(Self.style)
+    }
+}

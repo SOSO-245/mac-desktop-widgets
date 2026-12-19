@@ -5,10 +5,19 @@ import Charts
 struct CostChart: View {
     let points: [CostPoint]
     var height: CGFloat = 42
-    var currency: String { points.contains { $0.currency == "USD" } ? "USD" : points.first?.currency ?? "USD" }
-    var values: [CostPoint] { points.filter { $0.currency == currency } }
+    var fx = DisplayCurrency()
+    // Never join distinct billing series just because their display currency matches.
+    var values: [CostPoint] {
+        let source = points.contains { $0.currency == "USD" } ? "USD" : points.first?.currency ?? "USD"
+        return points.filter { $0.currency == source }.map { point in
+            let shown = fx.converted(point.amount, point.currency)
+            return CostPoint(day: point.day, currency: shown.code, amount: shown.value)
+        }
+    }
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        let values = self.values
+        let currency = values.first?.currency ?? ""
+        return VStack(alignment: .leading, spacing: 3) {
             if values.isEmpty {
                 HStack(spacing: 5) { Image(systemName: "chart.xyaxis.line"); Text("等待本月费用数据") }
                     .font(.system(size: 9)).foregroundStyle(muted).frame(maxWidth: .infinity, minHeight: height)

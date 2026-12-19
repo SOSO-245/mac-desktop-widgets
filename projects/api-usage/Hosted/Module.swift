@@ -12,7 +12,7 @@ import DeskCore
     card.view = { module.content() }
     card.settings = { module.settings() }
     card.refresh = { module.store?.requestRefresh(manual: true) }
-    card.status = { module.status }
+    card.setMenuRuns { module.store?.apiMenuRuns ?? [DeskMenuRun("API", .mint)] }
     card.condition = {
         guard let states = module.store?.access.values, !states.isEmpty else { return .waiting }
         if module.store?.siliconNeedsLogin == true { return .needsAccess }
@@ -68,25 +68,14 @@ import DeskCore
                     Text("OpenAI · " + store.costText)
                     Text("Gemini · " + store.geminiPrimary)
                     Text("DeepSeek · " + store.balanceText)
-                    Text("硅基流动 · " + (store.displayedSilicon.siliconBalance.map { money($0.value.amount, $0.value.currency) } ?? "—"))
+                    Text("硅基流动 · " + store.siliconBalanceText)
                     Text("预览使用示例数据，不读取连接信息。").foregroundStyle(.secondary)
                 }.padding().frame(maxWidth: .infinity, alignment: .leading)
             })
         }
         return AnyView(SettingsPanel(store: store, changed: { [weak context] in
-            context?.invalidate()
+            context?.menuChanged()
         }).defaultAppStorage(store.defaults))
-    }
-
-    var status: String {
-        guard let store else { return "API" }
-        let selection = context.preview ? "openai" : store.defaults.string(forKey: "selection")
-        switch selection {
-        case "gemini": return "Gemini " + store.geminiTitle + " " + store.geminiPrimary
-        case "deepseek": return "DeepSeek · " + store.balanceText
-        case "tokens": return "API · " + (store.snapshot.usage.map { compact($0.value.total) + " Token" } ?? "—")
-        default: return "API · " + store.costText
-        }
     }
 }
 

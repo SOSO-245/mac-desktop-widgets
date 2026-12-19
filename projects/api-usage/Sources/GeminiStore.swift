@@ -111,9 +111,16 @@ struct GeminiCache: Codable {
         persistGemini()
         onChange?()
     }
+    func geminiText(_ balance: GeminiBalance?, estimated: Bool = true) -> String {
+        guard let balance else { return "—" }
+        if displayCurrency.code == "original" {
+            return estimated ? balance.shortEstimate : balance.displayText
+        }
+        return displayCurrency.text(balance.amount, balance.currency)
+    }
     var geminiBalanceText: String {
-        if gemini.localEstimate != nil { return gemini.shownPrepay?.shortEstimate ?? "—" }
-        return gemini.balance?.value.displayText ?? "—"
+        if gemini.localEstimate != nil { return geminiText(gemini.shownPrepay) }
+        return geminiText(gemini.balance?.value, estimated: false)
     }
 
     var geminiTitle: String {
@@ -121,9 +128,12 @@ struct GeminiCache: Codable {
         return gemini.grant == nil ? "预付余额" : "赠金"
     }
     var geminiPrimary: String {
-        if let debit = gemini.prepaidDecrease { return "−" + (gemini.localEstimate == nil ? debit.displayText : debit.shortEstimate) }
-        if gemini.localEstimate != nil { return gemini.shownGrant?.shortEstimate ?? "—" }
-        return gemini.grant?.value.displayText ?? geminiBalanceText
+        if let debit = gemini.prepaidDecrease {
+            let text = geminiText(debit, estimated: gemini.localEstimate != nil)
+            return text.hasPrefix("<") ? ">−" + text.dropFirst() : "−" + text
+        }
+        if gemini.localEstimate != nil { return geminiText(gemini.shownGrant) }
+        return geminiText(gemini.grant?.value ?? gemini.balance?.value, estimated: false)
     }
     var geminiAlert: String? {
         guard let grant = gemini.shownGrant else { return nil }

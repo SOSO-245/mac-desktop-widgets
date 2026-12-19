@@ -12,7 +12,6 @@ import DeskCore
     private var reopenAtStart = false
     func applicationDidFinishLaunching(_ notification: Notification) {
         let status = NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
-        status.button?.toolTip = "桌面工具箱 · 左键设置，右键开关卡片"
         status.button?.imagePosition = .imageLeading
         status.button?.target = self
         status.button?.action = #selector(clicked)
@@ -26,11 +25,13 @@ import DeskCore
         if reopenAtStart || host.preview || host.live.isEmpty || CommandLine.arguments.contains("--settings") { open() }
     }
     private func refreshSchedule() {
+        updateBar()
+        let active = host.prefs.enabled.contains(where: { host.prefs[$0].inBar })
+        let interval: Double = host.prefs.lightweight ? 15 : 3
+        if active, ticker?.timeInterval == interval, ticker?.isValid == true { return }
         ticker?.invalidate()
         ticker = nil
-        updateBar()
-        guard host.prefs.enabled.contains(where:{host.prefs[$0].inBar}) else { return }
-        let interval: Double = host.prefs.lightweight ? 15 : 3
+        guard active else { return }
         let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.updateBar() }
         }
@@ -68,7 +69,9 @@ import DeskCore
         menu.addItem(.separator())
         for key in host.prefs.order {
             let value = host.live[key]?.card.status() ?? ""
-            let item = add(key.name + (value.isEmpty ? "" : "    " + String(value.prefix(60))),#selector(toggle(_:)))
+            let summary = key == .api ? value : String(value.prefix(60))
+            let item = add(key.name + (summary.isEmpty ? "" : "    " + summary),#selector(toggle(_:)))
+            if key == .api, !value.isEmpty { item.toolTip = value }
             item.state = host.prefs[key].enabled ? .on : .off
             item.representedObject = key.rawValue
         }

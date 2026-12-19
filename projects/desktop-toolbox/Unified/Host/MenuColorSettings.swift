@@ -32,7 +32,7 @@ extension DeskManager {
                         .help("恢复图标和七张卡片的默认配色，不更改显示项目")
                 }
                 MenuPreview(colors: colors, summaries: host.menuSummaries())
-                Text("按桌面顺序显示前三项摘要，右键可查看全部。点右侧色块可改用固定颜色。")
+                Text("按桌面顺序显示前三张卡片的摘要。API 可多选指标，仍算一张卡片。右键可查看全部。")
                     .foregroundStyle(.secondary).font(.callout)
                 VStack(spacing: 0) {
                     HStack {
@@ -49,9 +49,15 @@ extension DeskManager {
                             ))
                             .disabled(!host.prefs[key].enabled)
                             .frame(width: 134, alignment: .leading)
-                            Text(host.live[key]?.card.status() ?? "未启用")
-                                .font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                            let summary = host.live[key]?.card.status() ?? "未启用"
+                            Text(summary)
+                                .font(.callout).foregroundStyle(.secondary).lineLimit(1).help(summary)
                             Spacer(minLength: 0)
+                            if key == .api {
+                                Button("选择指标…") { host.showOptions(.api) }
+                                    .controlSize(.small).fixedSize()
+                                    .help("选择菜单栏的 API 指标和显示货币")
+                            }
                             MenuColorControl(colors: colors, key: key)
                         }.frame(height: 46)
                     }
@@ -76,7 +82,7 @@ private struct MenuPreview: View {
                 .foregroundStyle(line.icon.map { Color(nsColor: MenuPalette.ink($0)) } ?? .white)
             line.parts.reduce(Text("")) { text, part in
                 text + Text(part.text).foregroundColor(part.color.map { Color(nsColor: MenuPalette.ink($0)) } ?? .white)
-            }.lineLimit(1).truncationMode(.tail)
+            }.fixedSize(horizontal: false, vertical: true)
         }
         .font(.system(size: 14, weight: .medium))
         .padding(.horizontal, 16).frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)

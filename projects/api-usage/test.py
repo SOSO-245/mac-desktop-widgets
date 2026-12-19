@@ -24,6 +24,7 @@ with tempfile.TemporaryDirectory(prefix='api-billing-period-tests-') as d:
 # Explicit test sources. Every HTTP test uses a stub session. Store tests use
 # a temporary data folder and never start an application or read the keychain.
 for suite, sources in [
+    ("DisplayCurrency", []),
     ("GeminiBalance", ["GeminiBalance"]),
     ("GoogleOAuth", ["GoogleOAuth"]),
     ("GoogleMonitoring", ["GoogleMonitoring"]),

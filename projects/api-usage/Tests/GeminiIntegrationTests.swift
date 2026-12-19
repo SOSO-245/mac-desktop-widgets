@@ -221,6 +221,46 @@ import Foundation
         check(review.gemini.localEstimate == Decimal(string:"8.04648") && review.gemini.shownPrepay == jpy(1000),"Nano Banana 3 separate image and text pricing")
         apply(generated)
         check(review.geminiPrimary == "JP¥1,991.95" && review.gemini.activeLedger?.charges.count == 1, "replayed image sample remains one charge")
+        review.displayCurrency = DisplayCurrency(code: "CNY", cny: 7, jpy: 153)
+        check(review.geminiPrimary == "¥91.14", "converting the rounded JPY string would incorrectly give ¥91.13")
+        check(review.gemini.yenPerDollar == 160 && review.gemini.localEstimate == Decimal(string: "8.04648"),
+              "display rates never change the calibration ledger")
+
+        let card = Store(preview: true, dataFolder: folder, defaults: defaults)
+        card.gemini = GeminiCache()
+        card.gemini.calibrate(jpy(0), jpy(3200), at: now, newReference: true)
+        card.gemini.balance?.value = jpy(3000)
+        card.displayCurrency = DisplayCurrency(code: "CNY")
+        check(card.geminiPrimary == "−¥8.75" && card.geminiBalanceText == "¥131.25",
+              "single minus for prepaid draw, separate balance")
+        check(card.geminiAlert == "已动用预付" && card.gemini.prepaidReference == jpy(3200),
+              "conversion preserves the prepaid reference")
+        card.gemini.balance?.value = jpy(Decimal(string: "3199.99")!)
+        check(card.geminiPrimary == ">−¥0.01", "sub-cent draw preserves sign and inequality")
+        card.gemini.grant?.value = jpy(Decimal(string: "0.01")!)
+        check(card.geminiPrimary == "<¥0.01", "sub-cent grant stays positive")
+        card.gemini.grant?.value = jpy(1000)
+        check(card.geminiPrimary == "¥43.75" && card.geminiAlert == "赠金不足", "native JPY threshold")
+        card.gemini.grant?.value = jpy(1001)
+        check(card.geminiPrimary == "¥43.79" && card.geminiAlert == nil, "threshold never compares CNY")
+        card.snapshot.balances = Record(value: [
+            Balance(currency: "CNY", total: 7, granted: 0, topped: 7),
+            Balance(currency: "USD", total: 1, granted: 0, topped: 1)
+        ], date: now)
+        check(card.balanceText == "CNY ¥7.00 / USD ¥7.00", "keep each balance's original currency label")
+        check(card.costText == "¥87.36" && card.allowanceText == "¥700.00" && card.estimateText == "¥612.64",
+              "OpenAI cost, allowance and remainder use one display rate")
+        check(card.creditSchedule.regularUSD == "100" && card.snapshot.costs?.value["USD"] == Decimal(string: "12.48"),
+              "OpenAI source amounts unchanged")
+        card.displayCurrency = DisplayCurrency(code: "USD")
+        check(card.siliconBalanceText == "$13.60" && card.siliconText(card.siliconCurrentBill) == "$0.61",
+              "Silicon balance and bill convert separately")
+        card.displayCurrency = DisplayCurrency()
+        check(card.geminiPrimary == "JP¥1,001" && card.costText == "$12.48" &&
+              card.balanceText == "¥7.00 / $1.00" && card.siliconBalanceText == "¥95.20", "restore native display")
+        card.displayCurrency = DisplayCurrency(code: "CNY")
+        defaults.register(defaults: ["project": "fixture-only"])
+        check(card.estimateText == nil && card.costText == "¥87.36", "no account remainder with project filter")
         print("PASS \(count) Gemini 卡片趋势、缓存和旧版兼容检查")
     }
 }

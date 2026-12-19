@@ -79,6 +79,10 @@ import ToolboxKit
         item.desk.requestPin = { [weak self] in self?.edit(key) { $0.pinned.toggle() } }
         item.desk.requestDisable = { [weak self] in self?.enable(key, false) }
         item.desk.redraw = { [weak self] in self?.invalidate(key) }
+        item.desk.menuChanged = { [weak self] in
+            guard let self, !self.terminating, self.prefs[key].inBar, self.live[key] != nil else { return }
+            self.onMenuChange()
+        }
         item.panel.finished = { [weak self] in self?.finishedMoving(key) }
         let frame = initialFrame(item)
         item.draw(prefs, frame: frame)
