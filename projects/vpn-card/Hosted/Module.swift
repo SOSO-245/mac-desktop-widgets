@@ -15,7 +15,7 @@ public func makeCard(_ context: DeskContext) -> DeskCard {
     card.refresh = { module.refresh() }
     card.visibility = { module.setVisible($0) }
     card.update = { module.updateActivity() }
-    card.status = { module.status }
+    card.setMenuRuns { module.menuRuns }
     card.condition = {
         module.monitor.snapshot.isConnected ? .active : .disconnected
     }
@@ -117,11 +117,18 @@ private final class VPNModule: ObservableObject {
         sites.refresh()
     }
 
-    var status: String {
-        if context.preview { return "预览" }
-        guard monitor.snapshot.isConnected else { return monitor.snapshot.connectionState }
-        let delay = sites.readings[menuSite]?.milliseconds.map { "\($0) ms" } ?? "—"
-        return "\(monitor.client.title) · \(menuSite) \(delay)" + (resting && delay != "—" ? "（上次）" : "")
+    var menuRuns: [DeskMenuRun] {
+        if context.preview { return [DeskMenuRun("预览")] }
+        guard monitor.snapshot.isConnected else { return [DeskMenuRun(monitor.snapshot.connectionState)] }
+        let ms = sites.readings[menuSite]?.milliseconds
+        var runs = [
+            DeskMenuRun(monitor.client.title),
+            DeskMenuRun(" · ", .separator),
+            DeskMenuRun(menuSite + " "),
+            DeskMenuRun(ms.map { "\($0) ms" } ?? "—", .latency(ms))
+        ]
+        if resting && ms != nil { runs.append(DeskMenuRun("（上次）")) }
+        return runs
     }
 
     func switchClient() {

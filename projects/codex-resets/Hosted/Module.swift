@@ -117,9 +117,22 @@ import AppKit
     card.visibility = service.changeVisibility
     card.refresh = service.refresh
     card.update = service.update
-    card.status = {
+    card.setMenuRuns {
         let m = service.model
-        return ResetMenuDisplay.makeCrossPlatformAware(viewing: m.selectedPlatform, codex: m.codexSnapshot, antigravity: m.antigravitySnapshot, now: Date(), acknowledged: m.acknowledgedKeys).text
+        let display = ResetMenuDisplay.makeCrossPlatformAware(
+            viewing: m.selectedPlatform, codex: m.codexSnapshot, antigravity: m.antigravitySnapshot,
+            now: Date(), acknowledged: m.acknowledgedKeys
+        )
+        return display.segments.map { segment in
+            let tone: DeskMenuTone
+            switch segment.tone {
+            case .green: tone = .normal
+            case .pink: tone = .codex
+            case .cyan: tone = .antigravity
+            case .neutral: tone = segment.text == " · " ? .separator : .neutral
+            }
+            return DeskMenuRun(segment.text, tone)
+        }
     }
     card.condition = {
         let store = service.model

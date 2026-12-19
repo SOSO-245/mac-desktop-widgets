@@ -137,17 +137,7 @@ import DeskCore
         host.change { $0.order.swapAt(i,i+by) }
     }
     private var menu: some View {
-        VStack(alignment:.leading,spacing:16) {
-            Text("菜单栏最多显示三项摘要，右键点图标可查看全部或启停卡片。")
-            ForEach(host.prefs.order) { key in
-                HStack {
-                    Toggle(key.name,isOn:prop(key,\.inBar)).disabled(!host.prefs[key].enabled)
-                    Spacer()
-                    Text(host.live[key]?.card.status() ?? "未启用").foregroundStyle(.secondary).lineLimit(1)
-                }
-            }
-            Spacer()
-        }
+        MenuColorSettings(host: host, colors: host.menuColors)
     }
     private var business: some View {
         let key = choices.contains(host.focus) ? host.focus : (choices.first ?? .home)

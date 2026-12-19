@@ -34,7 +34,9 @@ import CardAPI
         grid.snap = true
         grid.automatic = true
         try encoder.encode(grid).write(to: folder.appendingPathComponent("grid.json"))
-        let empty = UserDefaults(suiteName: "local.toolbox.tests." + UUID().uuidString)!
+        let suite = "local.toolbox.tests." + UUID().uuidString
+        let empty = UserDefaults(suiteName: suite)!
+        defer { empty.removePersistentDomain(forName: suite) }
         empty.set(true, forKey: "pinned")
         for (index,key) in order.enumerated() {
             let state = CardPresence(id: key.id, updated: now, visible: index <= 1, size: "small",
@@ -68,6 +70,83 @@ import CardAPI
         require(fit(1200, 100) == nil, "disconnected screen")
         require(fit(30, 75) == CGPoint(x:30, y:75), "untouched visible frame")
         print("PASS screen placement, edge, Dock, display removal and negative origin")
+    }
+    static func menuColors() {
+        let original = MenuPalette()
+        let tones: [(DeskMenuTone, Int?)] = [
+            (.normal, 0x66FFAD), (.high, 0xFF6EC2), (.peak, 0xD67AFF),
+            (.codex, 0xFF59A3), (.antigravity, 0x2ECCFF), (.power, 0x34C759),
+            (.mint, 0x59FFC4), (.neutral, nil), (.separator, nil)
+        ]
+        for (tone, tint) in tones {
+            require(MenuPalette.original(tone) == tint, "original menu tone " + tone.rawValue)
+        }
+        require(DeskMenuTone.latency(nil) == .neutral && DeskMenuTone.latency(2000) == .normal
+                && DeskMenuTone.latency(2001) == .high, "menu latency boundary")
+        let reset = DeskCard()
+        let primary = "Codex · 123:45:56 待确认"
+        let other = "反重力 · 123:45:56 待确认"
+        reset.setMenuRuns { [DeskMenuRun(primary, .codex), DeskMenuRun(" · ", .separator),
+                             DeskMenuRun(other, .antigravity)] }
+        let dual = MenuSummary.read(.codex, card: reset)
+        let api = DeskCard()
+        api.status = { "API" }
+        let items = [MenuSummary(key: .calendar, runs: [DeskMenuRun("")]), dual,
+                     MenuSummary(key: .home, runs: [DeskMenuRun("3500 W", .peak)]),
+                     MenuSummary.read(.api, card: api),
+                     MenuSummary(key: .nikki, runs: [DeskMenuRun("125 ms", .normal)]),
+                     MenuSummary(key: .vpn, runs: [DeskMenuRun("2200 ms", .high)])]
+        let line = MenuLine(items, palette: original)
+        let text = primary + " · " + other
+        require(reset.status() == text && line.parts.map(\.text).joined() == " " + text + "  ·  3500 W  ·  API +2",
+                "two complete countdowns, three visible summaries and overflow")
+        require(line.parts.compactMap(\.color) == [0xFF59A3, 0x2ECCFF, 0xD67AFF, 0x59FFC4]
+                && line.icon == 0xFF59A3, "separate tones and first reset icon")
+        let renderer = MenuRenderer()
+        let button = NSButton()
+        require(renderer.apply(line, to: button) && !renderer.apply(line, to: button), "skip duplicate menu redraw")
+        let title = button.attributedTitle.string
+        var palette = original
+        palette.values[MenuPalette.toneKey(.codex, .codex)] = 0x1299DA
+        let tinted = MenuLine(items, palette: palette)
+        require(renderer.apply(tinted, to: button) && button.attributedTitle.string == title && tinted.icon == 0x1299DA,
+                "menu color-only update")
+        let ink = button.attributedTitle.attribute(.foregroundColor, at: 1, effectiveRange: nil) as? NSColor
+        require(ink.flatMap(MenuPalette.rgb) == 0x1299DA, "rendered menu color")
+        palette.values[Module.codex.rawValue] = 0x004466
+        palette.values[MenuPalette.icon] = 0xFF9933
+        let fixed = MenuLine([dual], palette: palette)
+        require(fixed.parts.map(\.color) == [nil, 0x004466, nil, 0x004466] && fixed.icon == 0xFF9933,
+                "summary overrides tones but not separator or explicit icon")
+        palette.values[Module.codex.rawValue] = MenuPalette.system
+        palette.values[MenuPalette.icon] = MenuPalette.system
+        let system = MenuLine([dual], palette: palette)
+        require(system.icon == nil && system.parts.allSatisfy { $0.color == nil } && renderer.apply(system, to: button),
+                "restore system colors")
+        require(renderer.apply(line, to: button) && renderer.last == line, "restore original colors")
+
+        var remembered = MenuPalette()
+        remembered.select(MenuPalette.icon, 0x123456)
+        remembered.select(MenuPalette.icon, MenuPalette.system)
+        require(remembered.values[MenuPalette.icon + ".custom"] == 0x123456, "remember custom swatch")
+        let suite = "local.toolbox.tests." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let colors = MenuColors(defaults: defaults)
+        var updates = 0
+        colors.changed = { updates += 1 }
+        colors.replace(palette)
+        colors.replace(palette)
+        let deferred = defaults.object(forKey: MenuPalette.storage) == nil
+        colors.flush()
+        let reloaded = MenuColors(defaults: UserDefaults(suiteName: suite)!)
+        let restored = reloaded.palette == palette
+        reloaded.replace(original)
+        reloaded.flush()
+        require(updates == 1 && deferred && restored, "menu persistence and duplicate suppression")
+        require(defaults.object(forKey: MenuPalette.storage) == nil && MenuPalette(defaults: defaults) == original,
+                "remove stored overrides on reset")
+        print("PASS menu colors, segmentation, latency, overflow, rendering and isolated preferences")
     }
     static func run() {
         placement()
@@ -109,6 +188,7 @@ import CardAPI
             print("PASS isolated idle")
             return
         }
+        menuColors()
         let contexts = autoreleasepool { () -> [WeakContext] in
             exercise(host, names: names)
         }
@@ -192,13 +272,24 @@ import CardAPI
         window.isReleasedWhenClosed = false
         window.contentView = root
         for page in SectionID.allCases {
+            if page == .menu {
+                host.edit(.home) { $0.inBar = true }
+                host.edit(.codex) { $0.inBar = true }
+                require(host.menuSummaries().map(\.key) == [.home, .codex], "menu selection and order")
+            }
             host.section = page
             root.layoutSubtreeIfNeeded()
             spin(0.08)
-            if page == .desktop, let folder = ProcessInfo.processInfo.environment["DESK_TEST_CAPTURE"],
+            if (page == .desktop || page == .menu), let folder = ProcessInfo.processInfo.environment["DESK_TEST_CAPTURE"],
                let bitmap = root.bitmapImageRepForCachingDisplay(in:root.bounds) {
                 root.cacheDisplay(in:root.bounds,to:bitmap)
-                try? bitmap.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:folder).appendingPathComponent("desktop-test.png"))
+                let file = page == .menu ? "menu-test.png" : "desktop-test.png"
+                try? bitmap.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:folder).appendingPathComponent(file))
+            }
+            if page == .menu {
+                host.edit(.home) { $0.inBar = false }
+                host.edit(.codex) { $0.inBar = false }
+                require(host.menuSummaries().isEmpty, "menu deselection")
             }
         }
         window.contentView = nil

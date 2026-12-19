@@ -42,6 +42,25 @@ public enum DeskCondition: String {
     case active, waiting, disconnected, needsAccess, needsSetup
 }
 
+/// Semantic roles retain the source measurement until the host selects a color.
+public enum DeskMenuTone: String {
+    case neutral, separator, normal, high, peak, codex, antigravity, power, mint
+
+    public static func latency(_ milliseconds: Int?) -> Self {
+        guard let milliseconds else { return .neutral }
+        return milliseconds > 2000 ? .high : .normal
+    }
+}
+
+public struct DeskMenuRun: Equatable {
+    public let text: String
+    public let tone: DeskMenuTone
+    public init(_ text: String, _ tone: DeskMenuTone = .neutral) {
+        self.text = text
+        self.tone = tone
+    }
+}
+
 @MainActor public final class DeskCard {
     public var condition: () -> DeskCondition = { .active }
     public init() {}
@@ -53,6 +72,11 @@ public enum DeskCondition: String {
     public var moved: () -> Void = {}
     public var refresh: () -> Void = {}
     public var status: () -> String = { "" }
+    public private(set) var menuRuns: (() -> [DeskMenuRun])?
+    public func setMenuRuns(_ build: @escaping () -> [DeskMenuRun]) {
+        menuRuns = build
+        status = { build().map(\.text).joined() }
+    }
     public var visibility: (Bool) -> Void = { _ in }
     public var smallWidth: () -> Double = { 164 }
 }

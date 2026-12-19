@@ -7,10 +7,12 @@ import DeskCore
     private var window: NSWindow?
     private var status: NSStatusItem?
     private var ticker: Timer?
+    private let renderer = MenuRenderer()
+    private var summaries = [MenuSummary]()
     private var reopenAtStart = false
     func applicationDidFinishLaunching(_ notification: Notification) {
         let status = NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
-        status.button?.image = NSImage(systemSymbolName:"square.grid.2x2", accessibilityDescription:"桌面工具箱")
+        status.button?.toolTip = "桌面工具箱 · 左键设置，右键开关卡片"
         status.button?.imagePosition = .imageLeading
         status.button?.target = self
         status.button?.action = #selector(clicked)
@@ -19,6 +21,7 @@ import DeskCore
         if !host.preview { AppUpdater.shared.attach(to: status) }
         host.open = { [weak self] in self?.open() }
         host.onMenuChange = { [weak self] in self?.refreshSchedule() }
+        host.menuColors.changed = { [weak self] in self?.renderBar() }
         host.restore()
         if reopenAtStart || host.preview || host.live.isEmpty || CommandLine.arguments.contains("--settings") { open() }
     }
@@ -36,14 +39,12 @@ import DeskCore
         ticker = timer
     }
     private func updateBar() {
-        let names = host.prefs.enabled.filter { host.prefs[$0].inBar }
-        let metrics = names.compactMap { key -> String? in
-            guard let value = host.live[key]?.card.status(), !value.isEmpty else { return nil }
-            return String(value.prefix(18))
-        }
-        let title = metrics.isEmpty ? "" : " " + metrics.prefix(3).joined(separator: "  ·  ") + (metrics.count > 3 ? " +\(metrics.count-3)" : "")
-        if status?.button?.title != title { status?.button?.title = title }
-        status?.button?.toolTip = "桌面工具箱 · 左键设置，右键开关卡片"
+        summaries = host.menuSummaries()
+        renderBar()
+    }
+    private func renderBar() {
+        guard let button = status?.button else { return }
+        renderer.apply(MenuLine(summaries, palette: host.menuColors.palette), to: button)
     }
     @objc private func clicked() {
         guard NSApp.currentEvent?.type == .rightMouseUp || NSEvent.modifierFlags.contains(.control) else { open(); return }

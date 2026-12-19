@@ -11,7 +11,18 @@ import DeskCore
     card.start = { home.start() }
     card.stop = { home.stop() }
     card.refresh = { home.refresh() }
-    card.status = { home.store.snapshot.menuPower(at: Date()) }
+    card.setMenuRuns {
+        let snapshot = home.store.snapshot
+        let now = Date()
+        let tone: DeskMenuTone
+        switch snapshot.menuPowerTone(at: now) {
+        case .green: tone = .normal
+        case .pink: tone = .high
+        case .purple: tone = .peak
+        case .unavailable: tone = .neutral
+        }
+        return [DeskMenuRun(snapshot.menuPower(at: now), tone)]
+    }
     card.update = { home.updateSampling() }
     card.visibility = { home.setVisible($0) }
     card.condition = {

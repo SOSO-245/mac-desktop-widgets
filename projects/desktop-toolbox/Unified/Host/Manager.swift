@@ -15,6 +15,7 @@ import ToolboxKit
     let preview: Bool
     let hidden: Bool
     let defaults: UserDefaults
+    let menuColors: MenuColors
     var open: () -> Void = {}
     var onMenuChange: () -> Void = {}
     private var lastSaved: Preferences
@@ -28,6 +29,7 @@ import ToolboxKit
         self.preview = preview
         self.hidden = hidden
         defaults = DeskPreferences.store("layout")
+        menuColors = MenuColors(defaults: preview ? nil : defaults)
         let saved = preview ? (fixture ?? Preferences()) : Preferences.load(from: defaults)
         prefs = saved
         lastSaved = saved
@@ -148,6 +150,8 @@ import ToolboxKit
         if draft != nil || next.lightweight != old.lightweight || old.glass != next.glass {
             flushAppearance()
             onMenuChange()
+        } else if next.order != old.order {
+            onMenuChange()
         }
         save()
     }
@@ -231,6 +235,7 @@ import ToolboxKit
     }
     func stop() {
         terminating = true
+        menuColors.flush()
         screenChange?.cancel()
         screenChange = nil
         draft?.cancel()

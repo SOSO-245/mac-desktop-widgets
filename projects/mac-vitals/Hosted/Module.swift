@@ -11,7 +11,7 @@ import DeskCore
     card.settings = { AnyView(VitalsOptions(model: model)) }
     card.start = { model.start() }
     card.stop = { model.stop() }
-    card.status = { model.status }
+    card.setMenuRuns { model.menuRuns }
     card.update = { model.updateSampling() }
     card.visibility = { model.setVisible($0) }
     card.condition = {
@@ -36,10 +36,14 @@ import DeskCore
         if context.preview { snapshot = .sample }
     }
 
-    var status: String {
+    var menuRuns: [DeskMenuRun] {
         let sample = context.preview ? snapshot : collector.snapshot
-        guard sample.fresh() else { return sample.message }
-        return "CPU \(Metrics.value(sample.cpu, "%")) · \(Metrics.value(sample.power, " W", decimals: 1))"
+        guard sample.fresh() else { return [DeskMenuRun(sample.message)] }
+        return [
+            DeskMenuRun("CPU " + Metrics.value(sample.cpu, "%")),
+            DeskMenuRun(" · ", .separator),
+            DeskMenuRun(Metrics.value(sample.power, " W", decimals: 1), .power)
+        ]
     }
 
     func setSkin(_ value: VitalsSkin) {
