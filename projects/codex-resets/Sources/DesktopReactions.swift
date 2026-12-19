@@ -2,9 +2,11 @@ import AppKit
 import SwiftUI
 #if canImport(ToolboxKit)
 import ToolboxKit
+// Short bursts run at 30 fps in either mode. ToolboxKit gates occlusion and Reduce Motion.
+private typealias HeartTimeline = ToolboxKit.CardAnimationTimeline
 #else
 // WidgetKit and stand-alone render tests do not link the desktop package.
-private typealias CardAnimationTimeline = TimelineView
+private typealias HeartTimeline = TimelineView
 #endif
 import Combine
 
@@ -47,7 +49,7 @@ struct DesktopReactionCanvas: View {
     }
 
     var body: some View {
-        CardAnimationTimeline(.animation(minimumInterval: 1.0 / 30, paused: fixedTime != nil)) { timeline in
+        HeartTimeline(.animation(minimumInterval: 1.0 / 30, paused: fixedTime != nil)) { timeline in
             Canvas { context, _ in
                 var allowed = Path(roundedRect: source, cornerRadius: 28)
                 if let target = ReactionCrossing.validTarget(target, source: source) {
@@ -235,6 +237,8 @@ struct DesktopReactionCanvas: View {
         subscriptions.removeAll()
         setActive(false)
         visibility.observe(nil)
+    }
+    private func releasePanel() {
         panel?.contentView = nil
         host = nil
         panel?.close()
@@ -252,6 +256,9 @@ struct DesktopReactionCanvas: View {
             panel?.orderOut(nil)
             timer?.invalidate()
             timer = nil
+            #if UNIFIED_DESK
+            releasePanel()
+            #endif
             return
         }
         let source = sourceWindow.frame, target = waterTargetFrame(source: source, screen: screen)

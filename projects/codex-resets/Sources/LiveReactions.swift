@@ -4,6 +4,7 @@ import SwiftUI
 struct ReactionHeart: Identifiable {
     let id = UUID()
     let platform: ResetPlatform
+    let local: Bool
     let born: Date
     let drift: Double
     let rise: Double
@@ -15,6 +16,7 @@ struct ReactionHeart: Identifiable {
 
     init(
         platform: ResetPlatform = .codex,
+        local: Bool = false,
         born: Date = Date(),
         drift: Double = Double.random(in: -65...65),
         rise: Double = Double.random(in: 65...155),
@@ -22,6 +24,7 @@ struct ReactionHeart: Identifiable {
         tilt: Double = Double.random(in: -25...25)
     ) {
         self.platform = platform
+        self.local = local
         self.born = born
         self.drift = drift
         self.rise = rise
@@ -59,14 +62,24 @@ private struct NudgePostReply: Decodable {
     private var socket: URLSessionWebSocketTask?
     private var pulse: Timer?
     #if UNIFIED_DESK
-    var animate = false
+    private var localEnabled = false
+
+    // Local feedback never needs a listener or a repeating timer.
+    func configure(visible: Bool, local: Bool, remote: Bool) {
+        localEnabled = visible && local
+        if !localEnabled && hearts.contains(where: \.local) {
+            hearts.removeAll(where: \.local)
+        }
+        setWatching(visible, paused: !remote || !visible)
+    }
+
     func shutdown() {
-        setActive(false)
+        configure(visible: false, local: false, remote: false)
         session.invalidateAndCancel()
     }
     private var pending = 0 {
         didSet {
-            guard pending > 0 && active && animate else {
+            guard pending > 0 && active else {
                 pulse?.invalidate()
                 pulse = nil
                 return
@@ -110,9 +123,9 @@ private struct NudgePostReply: Decodable {
 
     // Pause only live reactions. The model still refreshes reset times and
     // historical pace independently, and the user may always send one reaction.
-    func setWatching(_ visible: Bool, lightweight: Bool) {
-        if realtimePaused != lightweight { realtimePaused = lightweight }
-        setActive(visible && !lightweight)
+    func setWatching(_ visible: Bool, paused: Bool) {
+        if realtimePaused != paused { realtimePaused = paused }
+        setActive(visible && !paused)
     }
 
     func setActive(_ enabled: Bool) {
@@ -122,7 +135,9 @@ private struct NudgePostReply: Decodable {
             worker?.cancel(); worker = nil
             socket?.cancel(with: .goingAway, reason: nil); socket = nil
             pulse?.invalidate(); pulse = nil
-            pending = 0; hearts = []; connected = false
+            pending = 0
+            hearts.removeAll { !$0.local }
+            connected = false
             return
         }
         #if !UNIFIED_DESK
@@ -137,6 +152,8 @@ private struct NudgePostReply: Decodable {
             pending = 1
             return
         }
+        // Keep the last displayed count, but never replay increments from a hidden card.
+        tracker = ReactionTracker()
         worker = Task { [weak self] in await self?.listen() }
     }
 
@@ -159,7 +176,7 @@ private struct NudgePostReply: Decodable {
             }
         }
         let rawDelta = tracker.accept(value, animate: animate)
-        if platform == .antigravity && ownID == nil && pendingLocalEchoes > 0 {
+        if platform == .antigravity && pendingLocalEchoes > 0 {
             let localUsed = min(rawDelta, pendingLocalEchoes)
             pendingLocalEchoes -= localUsed
             excluded += localUsed
@@ -167,10 +184,7 @@ private struct NudgePostReply: Decodable {
         let delta = max(0, rawDelta - excluded)
         count = tracker.value?.count
         since = tracker.value?.date
-        guard active else { return }
-        #if UNIFIED_DESK
-        guard self.animate, animate else { return }
-        #endif
+        guard active, animate, delta > 0 else { return }
         // Bounded animation queue; never allocate a particle array from an untrusted counter.
         if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             pending = min(1000, pending + min(delta, 1000))
@@ -178,19 +192,22 @@ private struct NudgePostReply: Decodable {
     }
 
     func thank() {
+        guard !sending else { return }
+        #if UNIFIED_DESK
+        if localEnabled && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            appendHeart(local: true)
+        }
+        #else
+        if active && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            pending = min(isDemo ? 40 : 1000, pending + 1)
+        }
+        #endif
         if isDemo {
             count = (count ?? (platform == .codex ? 24047 : 5855)) + 1
-            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                pending = min(40, pending + 1)
-            }
             return
         }
-        guard !sending else { return }
         sending = true
         sendError = false
-        if active && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            pending = min(1000, pending + 1)
-        }
         if platform == .codex {
             thankCodex()
         } else {
@@ -217,7 +234,7 @@ private struct NudgePostReply: Decodable {
                       result.valid else {
                     throw URLError(.badServerResponse)
                 }
-                receiveCount(result, rawData: data, animate: true, ownID: id)
+                receiveCount(result, rawData: data, animate: active && connected, ownID: id)
             } catch {
                 sendError = true
             }
@@ -231,10 +248,9 @@ private struct NudgePostReply: Decodable {
     private func thankAntigravity() {
         pendingLocalEchoes += 1
         Task {
-            var consumedEcho = false
             do {
                 // A paused counter may belong to a previous cycle.
-                if tracker.value == nil || realtimePaused {
+                if tracker.value == nil || !connected {
                     var getReq = URLRequest(url: URL(string: "https://resetgemini.com/api/nudge")!, timeoutInterval: 12)
                     getReq.setValue("application/json", forHTTPHeaderField: "Accept")
                     let (getBytes, getResp) = try await session.data(for: getReq)
@@ -274,15 +290,11 @@ private struct NudgePostReply: Decodable {
                 } else {
                     throw URLError(.badServerResponse)
                 }
-                pendingLocalEchoes = max(0, pendingLocalEchoes - 1)
-                consumedEcho = true
-                receiveCount(result, rawData: data, animate: true, ownID: "nudge-post")
+                receiveCount(result, rawData: data, animate: active && connected, ownID: "nudge-post")
             } catch {
-                if !consumedEcho {
-                    pendingLocalEchoes = max(0, pendingLocalEchoes - 1)
-                }
                 sendError = true
             }
+            pendingLocalEchoes = 0
             sending = false
         }
     }
@@ -339,7 +351,7 @@ private struct NudgePostReply: Decodable {
 
     private func listenAntigravity() async {
         var attempt = 0
-        var hasBaseline = tracker.value != nil
+        var hasBaseline = false
         while active && !Task.isCancelled {
             var ok = false
             var request = URLRequest(url: URL(string: "https://resetgemini.com/api/nudge")!, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
@@ -365,6 +377,18 @@ private struct NudgePostReply: Decodable {
         }
     }
 
+    private func appendHeart(local: Bool) {
+        // Keep room for immediate feedback even during a burst of public likes.
+        if hearts.count >= 40 { hearts.removeFirst() }
+        let heart = ReactionHeart(platform: platform, local: local)
+        hearts.append(heart)
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            guard let self, let index = self.hearts.firstIndex(where: { $0.id == heart.id }) else { return }
+            self.hearts.remove(at: index)
+        }
+    }
+
     private func emit() {
         guard active, pending > 0, hearts.count < 40 else { return }
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
@@ -373,13 +397,8 @@ private struct NudgePostReply: Decodable {
         }
         let amount = min(pending, min(40 - hearts.count, max(1, pending / 20)))
         for _ in 0..<amount {
-            let heart = ReactionHeart(platform: platform)
-            hearts.append(heart)
+            appendHeart(local: false)
             pending -= 1
-            Task { [weak self] in
-                try? await Task.sleep(for: .seconds(3))
-                self?.hearts.removeAll { $0.id == heart.id }
-            }
         }
     }
 }
@@ -431,7 +450,7 @@ struct ReactionBadge: View {
             Spacer(minLength: 0)
             if feed.realtimePaused && !feed.isDemo {
                 Image(systemName: "pause.fill").foregroundStyle(.secondary)
-                    .help("轻量模式已暂停实时互动，点击爱心仍可发送一次")
+                    .help("已暂停接收他人点赞，点击爱心仍可发送一次")
             } else {
                 Circle().fill(feed.connected ? feed.heartColor : Color.gray).frame(width: 4, height: 4)
             }
@@ -449,7 +468,7 @@ struct ReactionBadge: View {
         } message: {
             Text("原网站暂时未确认，请稍后再试。不会自动重复提交。监测到的计数保持真实来源。")
         }
-        .help(feed.realtimePaused ? "轻量模式已暂停实时互动，显示上次计数。点击爱心仍可发送一次。" :
+        .help(feed.realtimePaused ? "实时互动已暂停，显示上次计数。点击爱心仍可发送一次。" :
               (feed.connected ? "原网站实时计数，爱心颜色区分当前平台" : "正在连接原网站，显示最近收到的计数"))
     }
 }

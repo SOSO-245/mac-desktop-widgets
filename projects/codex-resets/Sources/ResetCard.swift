@@ -162,6 +162,7 @@ struct ResetCard: View {
     var otherPlatformHasAlert: Bool = false
     var alertBanner: ResetAlertBanner? = nil
     var onInspectAlertPlatform: (() -> Void)? = nil
+    var electricEnabled = true
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -178,7 +179,7 @@ struct ResetCard: View {
     private var effectiveAlertColor: Color? {
         alertBanner?.platform.accentColor ?? (highlightPlan ? currentAccent : nil)
     }
-    private var shouldPlayElectricBorder: Bool { alertBanner != nil && acknowledge != nil }
+    var shouldPlayElectricBorder: Bool { electricEnabled && alertBanner != nil && acknowledge != nil }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -232,6 +233,9 @@ struct ResetCard: View {
             if let alertColor = effectiveAlertColor {
                 if shouldPlayElectricBorder && !reduceMotion {
                     ResetElectricBorder(color: alertColor, cornerRadius: desktopSurface ? 28 : 23)
+                        #if UNIFIED_DESK && canImport(DeskCore)
+                        .environment(\.deskEconomy, false)
+                        #endif
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 } else {

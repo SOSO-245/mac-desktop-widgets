@@ -11,9 +11,11 @@ import AppKit
     private var maintenance: Task<Void, Never>?
     private var manual: Task<Void, Never>?
     private var overlay: DesktopReactionOverlay?
+    private var origin: CGPoint?
+    private var motionObserver: NSObjectProtocol?
     init(_ context: DeskContext) {
         self.context = context
-        model = ResetViewModel(defaults: context.defaults)
+        model = ResetViewModel(defaults: context.defaults, lightweight: context.lightweight)
         model.preview = context.preview
         first = LiveReactions(platform: .codex, demo: context.preview)
         second = LiveReactions(platform: .antigravity, demo: context.preview)
@@ -22,10 +24,17 @@ import AppKit
             model.antigravitySnapshot = .sample(for: .antigravity)
         }
         model.onPlatformChanged = { [weak self] in self?.update() }
+        model.onEffectsChanged = { [weak self] in self?.update() }
     }
     func open() {
         live = true
         guard !context.preview else { return }
+        motionObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.update() }
+        }
+        update()
         maintenance = Task { [weak self] in
             while !Task.isCancelled {
                 guard let model = self?.model else { return }
@@ -37,10 +46,15 @@ import AppKit
     }
     func close() {
         live = false
+        if let motionObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(motionObserver)
+            self.motionObserver = nil
+        }
         maintenance?.cancel()
         manual?.cancel()
         model.stop()
         model.onPlatformChanged = nil
+        model.onEffectsChanged = nil
         first.shutdown()
         second.shutdown()
         overlay?.shutdown()
@@ -55,20 +69,22 @@ import AppKit
         update()
     }
     func update() {
-        let watching = visible && live && !context.preview
-        let animate = watching && !context.lightweight && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        model.followMode(context.lightweight)
+        let watching = visible && live && !context.preview && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let local = model.effects.contains(.local)
+        let remote = model.effects.contains(.remote)
+        let animate = watching && (local || remote)
         if animate && overlay == nil {
             overlay = DesktopReactionOverlay(feeds: [first, second])
             overlay?.sourcePanel = context.panel
+            if let origin { overlay?.setOrigin(origin) }
         }
         if !animate {
             overlay?.shutdown()
             overlay = nil
         }
-        first.animate = animate
-        second.animate = animate
-        first.setWatching(watching && model.selectedPlatform == .codex, lightweight: context.lightweight)
-        second.setWatching(watching && model.selectedPlatform == .antigravity, lightweight: context.lightweight)
+        first.configure(visible: watching && model.selectedPlatform == .codex, local: local, remote: remote)
+        second.configure(visible: watching && model.selectedPlatform == .antigravity, local: local, remote: remote)
         overlay?.setActive(animate)
     }
     var view: AnyView {
@@ -83,7 +99,10 @@ import AppKit
             size: context.size == "small" ? .small : context.size == "large" ? .large : .medium,
             menuSurface: context.glass, desktopSurface: true, refreshControls: controls,
             onPlatformChange: { [weak self] in self?.model.selectPlatform($0) },
-            reportOrigin: { [weak self] in self?.overlay?.setOrigin($0) }
+            reportOrigin: { [weak self] point in
+                self?.origin = point
+                self?.overlay?.setOrigin(point)
+            }
         ))
     }
 }

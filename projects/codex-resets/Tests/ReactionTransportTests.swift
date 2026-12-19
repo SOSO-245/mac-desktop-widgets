@@ -39,6 +39,54 @@ private func readBody(_ r: URLRequest) -> Data {
 }
 
 @main struct Tests {
+    #if UNIFIED_DESK
+    // Drive the demo's 100 ms pulse even when the test executable has no NSApplication.
+    @MainActor private static func runPulse() {
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.15))
+    }
+
+    @MainActor private static func checkHeartToggles(_ source: LiveReactions) async throws {
+        precondition(source.isDemo)
+        let motion = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+
+        source.configure(visible: true, local: true, remote: false)
+        source.thank()
+        precondition(!source.connected && source.realtimePaused && source.hearts.count == (motion ? 1 : 0))
+        source.configure(visible: true, local: false, remote: false)
+        precondition(source.hearts.isEmpty)
+        let previous = source.count
+        source.thank()
+        precondition(source.hearts.isEmpty && source.count == (previous ?? 0) + 1)
+
+        source.configure(visible: true, local: false, remote: true)
+        precondition(source.connected && !source.realtimePaused)
+        source.thank()
+        precondition(source.hearts.isEmpty)
+        runPulse()
+        try await Task.sleep(for: .milliseconds(30))
+        precondition(source.hearts.count == (motion ? 1 : 0))
+        source.configure(visible: true, local: true, remote: false)
+        precondition(!source.connected && source.hearts.isEmpty)
+
+        source.configure(visible: true, local: true, remote: true)
+        source.thank()
+        precondition(source.connected && source.hearts.count == (motion ? 1 : 0))
+        runPulse()
+        try await Task.sleep(for: .milliseconds(30))
+        precondition(source.hearts.count == (motion ? 2 : 0))
+        precondition(source.hearts.allSatisfy { $0.platform == source.platform })
+        source.configure(visible: false, local: true, remote: true)
+        precondition(!source.connected && source.hearts.isEmpty)
+
+        // Hide before the next pulse. No pending demo heart may fire afterwards.
+        source.configure(visible: true, local: true, remote: true)
+        source.configure(visible: false, local: true, remote: true)
+        runPulse()
+        try await Task.sleep(for: .milliseconds(30))
+        precondition(!source.connected && source.hearts.isEmpty && ReactionStub.requests.isEmpty)
+    }
+    #endif
+
     @MainActor static func main() async throws {
         let c = URLSessionConfiguration.ephemeral
         c.protocolClasses = [ReactionStub.self]
@@ -56,25 +104,32 @@ private func readBody(_ r: URLRequest) -> Data {
         precondition(agDemo.count == (agInitial ?? 0) + 1 && ReactionStub.requests.isEmpty && !agDemo.sending)
         agDemo.setActive(false)
 
-        // In low-power mode a visible panel never starts a listener, and switching
-        // from standard mode stops either platform immediately (offline demo).
+        // The low-power default stops either listener until explicitly enabled.
         for source in [demo, agDemo] {
-            source.setWatching(true, lightweight: false)
+            source.setWatching(true, paused: false)
             precondition(source.connected && !source.realtimePaused)
-            source.setWatching(true, lightweight: true)
+            source.setWatching(true, paused: true)
             precondition(!source.connected && source.realtimePaused)
-            source.setWatching(false, lightweight: false)
+            source.setWatching(false, paused: false)
             precondition(!source.connected && !source.realtimePaused)
+            #if UNIFIED_DESK
+            try await checkHeartToggles(source)
+            #endif
         }
 
         // 2. Codex POST /api/reset-requests
         let feed = LiveReactions(platform: .codex, session: URLSession(configuration: c))
-        feed.setWatching(true, lightweight: true)
+        #if UNIFIED_DESK
+        feed.configure(visible: true, local: false, remote: false)
+        #else
+        feed.setWatching(true, paused: true)
+        #endif
         try await Task.sleep(for: .milliseconds(30))
         precondition(ReactionStub.requests.isEmpty && !feed.connected)
         feed.thank(); feed.thank()
         for _ in 0..<100 { if !feed.sending { break }; try await Task.sleep(for: .milliseconds(10)) }
         precondition(!feed.sending && !feed.sendError && ReactionStub.requests.count == 1)
+        precondition(feed.hearts.isEmpty && !feed.connected)
         let r = ReactionStub.requests[0]
         precondition(r.httpMethod == "POST" && r.url?.absoluteString == "https://codex-resets.com/api/reset-requests")
         precondition(r.value(forHTTPHeaderField: "Content-Type") == "application/json")
@@ -89,12 +144,17 @@ private func readBody(_ r: URLRequest) -> Data {
         ReactionStub.fail = false
         ReactionStub.requests = []
         let agFeed = LiveReactions(platform: .antigravity, session: URLSession(configuration: c))
-        agFeed.setWatching(true, lightweight: true)
+        #if UNIFIED_DESK
+        agFeed.configure(visible: true, local: false, remote: false)
+        #else
+        agFeed.setWatching(true, paused: true)
+        #endif
         try await Task.sleep(for: .milliseconds(30))
         precondition(ReactionStub.requests.isEmpty && !agFeed.connected)
         agFeed.thank(); agFeed.thank()
         for _ in 0..<100 { if !agFeed.sending { break }; try await Task.sleep(for: .milliseconds(10)) }
         precondition(!agFeed.sending && !agFeed.sendError && ReactionStub.requests.count == 2)
+        precondition(agFeed.hearts.isEmpty && !agFeed.connected)
         let getReq = ReactionStub.requests[0], postReq = ReactionStub.requests[1]
         precondition(getReq.httpMethod == "GET" && getReq.url?.absoluteString == "https://resetgemini.com/api/nudge")
         precondition(postReq.httpMethod == "POST" && postReq.url?.absoluteString == "https://resetgemini.com/api/nudge")
@@ -107,12 +167,15 @@ private func readBody(_ r: URLRequest) -> Data {
         agFeed.thank()
         for _ in 0..<100 { if !agFeed.sending { break }; try await Task.sleep(for: .milliseconds(10)) }
         precondition(!agFeed.sendError && ReactionStub.requests.map(\.httpMethod) == ["GET", "POST", "GET", "POST"])
-        agFeed.setWatching(false, lightweight: false)
+        agFeed.setWatching(false, paused: false)
         ReactionStub.fail = true
         agFeed.thank()
         for _ in 0..<100 { if !agFeed.sending { break }; try await Task.sleep(for: .milliseconds(10)) }
         precondition(agFeed.sendError && ReactionStub.requests.count == 5)
 
-        print("PASS: lightweight pauses both listeners and permits manual reactions; demo sends zero requests; Codex & Antigravity request format, in-flight duplicate guard, response, failure without retry; no network writes")
+        #if UNIFIED_DESK
+        print("PASS: both platforms support independent local and remote hearts, hiding cancels pending pulses, both off still permits a manual reaction")
+        #endif
+        print("PASS: lightweight defaults pause both listeners and permit manual reactions; demo sends zero requests; Codex & Antigravity request format, in-flight duplicate guard, response, failure without retry; no network writes")
     }
 }

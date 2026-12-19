@@ -51,7 +51,7 @@ def run(slug):
         }.get(slug,[])
         for name,sources in additional:
             executable=str(Path(tmp)/name)
-            commands += [['xcrun','swiftc','-module-cache-path',modcache,'-swift-version','5','-parse-as-library',*sources,'-o',executable],[executable]]
+            commands += [['xcrun','swiftc','-module-cache-path',modcache,'-swift-version','5','-parse-as-library',*(['-D','UNIFIED_DESK'] if name=='reaction-transport' else []),*sources,'-o',executable],[executable]]
         if slug=='desktop-toolbox':
             spec=importlib.util.spec_from_file_location('tb_updater',p/'updater_build.py')
             mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)

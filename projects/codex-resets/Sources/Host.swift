@@ -5,6 +5,19 @@ import WidgetKit
 #endif
 import OSLog
 
+enum ResetEffect: String, CaseIterable {
+    case local, remote, electric
+
+    var key: String { "reset.effects." + rawValue }
+    var label: String {
+        switch self {
+        case .local: return "我的点赞飞心"
+        case .remote: return "他人点赞飞心"
+        case .electric: return "重置电弧"
+        }
+    }
+}
+
 @MainActor
 final class ResetViewModel: ObservableObject {
     @Published var selectedPlatform: ResetPlatform
@@ -12,8 +25,27 @@ final class ResetViewModel: ObservableObject {
     @Published var antigravitySnapshot: ResetSnapshot = .empty(for: .antigravity)
     @Published var refreshing = false
     @Published var acknowledgedKeys: [String]
+    @Published private(set) var effects = Set(ResetEffect.allCases)
 
     #if UNIFIED_DESK
+    private let defaults: UserDefaults
+    private var currentMode: Bool?
+
+    func followMode(_ lightweight: Bool) {
+        guard currentMode != lightweight else { return }
+        currentMode = lightweight
+        let enabled = Set(ResetEffect.allCases.filter { effect in
+            defaults.object(forKey: effect.key) as? Bool ?? (effect == .local || !lightweight)
+        })
+        if effects != enabled { effects = enabled }
+    }
+
+    func setEffect(_ effect: ResetEffect, enabled: Bool) {
+        defaults.set(enabled, forKey: effect.key)
+        if enabled { effects.insert(effect) } else { effects.remove(effect) }
+        onEffectsChanged?()
+    }
+    var onEffectsChanged: (() -> Void)?
     var preview = false
     private var stopped = false
     private let codexStore = ResetStore()
@@ -29,9 +61,13 @@ final class ResetViewModel: ObservableObject {
 
     var onPlatformChanged: (() -> Void)?
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, lightweight: Bool = true) {
         self.selectedPlatform = ResetPlatform.current(in: defaults)
         self.acknowledgedKeys = defaults.stringArray(forKey: "resetPlan.acknowledged") ?? []
+        #if UNIFIED_DESK
+        self.defaults = defaults
+        followMode(lightweight)
+        #endif
     }
 
     var currentSnapshot: ResetSnapshot {
@@ -135,7 +171,8 @@ struct LiveResetCardContainer: View {
                 onSelectPlatform: onPlatformChange,
                 otherPlatformHasAlert: store.otherPlatformHasAlert(at: now, viewing: platform),
                 alertBanner: banner,
-                onInspectAlertPlatform: inspectAlert
+                onInspectAlertPlatform: inspectAlert,
+                electricEnabled: store.effects.contains(.electric)
             )
             .overlayPreferenceValue(ReactionOriginKey.self) { origin in
                 if let reportOrigin {
@@ -183,7 +220,7 @@ struct ResetManagerView: View {
                         Text("反重力").tag(ResetPlatform.antigravity)
                     }
                     .pickerStyle(.segmented)
-                    .frame(width: 150)
+                    .frame(width: 192)
 
                     Button {
                         NSWorkspace.shared.open(displayedPlatform.website)
@@ -198,6 +235,23 @@ struct ResetManagerView: View {
                     .disabled(store.refreshing || showingSamples)
                 }
 
+                #if UNIFIED_DESK
+                VStack(alignment: .leading, spacing: 9) {
+                    HStack(spacing: 24) {
+                        ForEach(ResetEffect.allCases, id: \.self) { effect in
+                            Toggle(effect.label, isOn: Binding(
+                                get: { store.effects.contains(effect) },
+                                set: { store.setEffect(effect, enabled: $0) }
+                            ))
+                        }
+                    }
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    Text("开启他人飞心后，卡片可见时会接收当前平台的实时点赞。关闭电弧仍会显示重置提醒。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                #endif
+
                 HStack(spacing: 8) {
                     Image(systemName: "info.circle")
                         .foregroundStyle(displayedPlatform.accentColor)
@@ -210,7 +264,7 @@ struct ResetManagerView: View {
                 .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 12))
 
                 HStack(spacing: 16) {
-                    Text("桌面卡片与小组件预览")
+                    Text("桌面卡片预览")
                         .font(.system(size: 16, weight: .semibold))
                     Spacer()
                     if showingSamples {
@@ -239,6 +293,7 @@ struct ResetManagerView: View {
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
+                #if !UNIFIED_DESK
                 VStack(alignment: .leading, spacing: 7) {
                     Label("添加到桌面", systemImage: "plus.rectangle.on.rectangle")
                         .font(.system(size: 13, weight: .semibold))
@@ -247,6 +302,7 @@ struct ResetManagerView: View {
                 }
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
+                #endif
             }
             .padding(28)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -273,7 +329,8 @@ struct ResetManagerView: View {
                     realBanner: showingSamples ? nil : store.activeBanner(at: context.date, viewing: displayedPlatform),
                     otherHasRealAlert: showingSamples ? simulateCrossAlert : store.otherPlatformHasAlert(at: context.date, viewing: displayedPlatform),
                     onSelectPlatform: { store.selectPlatform($0) },
-                    onAcknowledgeReal: { key in store.acknowledge(key) }
+                    onAcknowledgeReal: { key in store.acknowledge(key) },
+                    effects: store.effects
                 )
             }
         }
@@ -291,6 +348,8 @@ struct ResetPreviewCard: View {
     var otherHasRealAlert: Bool = false
     var onSelectPlatform: ((ResetPlatform) -> Void)? = nil
     var onAcknowledgeReal: ((String) -> Void)? = nil
+    var effects = Set(ResetEffect.allCases)
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @StateObject private var codexDemoReactions = LiveReactions(platform: .codex, demo: true)
     @StateObject private var antigravityDemoReactions = LiveReactions(platform: .antigravity, demo: true)
@@ -328,6 +387,18 @@ struct ResetPreviewCard: View {
         return previewBanner == nil ? nil : { demoAcknowledged = true }
     }
 
+    private func updateDemo(shown: Bool = true) {
+        let visible = shown && isSampleMode && !reduceMotion
+        for feed in [codexDemoReactions, antigravityDemoReactions] {
+            #if UNIFIED_DESK
+            feed.configure(visible: visible && platform == feed.platform,
+                           local: effects.contains(.local), remote: effects.contains(.remote))
+            #else
+            feed.setActive(visible && platform == feed.platform)
+            #endif
+        }
+    }
+
     var body: some View {
         let banner = previewBanner
         ResetCard(
@@ -340,26 +411,25 @@ struct ResetPreviewCard: View {
             onSelectPlatform: onSelectPlatform,
             otherPlatformHasAlert: otherHasRealAlert || (banner?.isCrossPlatform == true),
             alertBanner: banner,
-            onInspectAlertPlatform: (banner?.isCrossPlatform == true) ? { onSelectPlatform?(banner!.platform) } : nil
+            onInspectAlertPlatform: (banner?.isCrossPlatform == true) ? { onSelectPlatform?(banner!.platform) } : nil,
+            electricEnabled: effects.contains(.electric)
         )
         .overlayPreferenceValue(ReactionOriginKey.self) { origin in
             if isSampleMode { ReactionHearts(feed: activeDemoFeed, origin: origin) }
         }
-        .onChange(of: isSampleMode, initial: true) { _, sample in
-            codexDemoReactions.setActive(sample && platform == .codex)
-            antigravityDemoReactions.setActive(sample && platform == .antigravity)
+        .onAppear { updateDemo() }
+        .onChange(of: effects) { _, _ in updateDemo() }
+        .onChange(of: reduceMotion) { _, _ in updateDemo() }
+        .onChange(of: isSampleMode) { _, _ in
+            updateDemo()
             demoAcknowledged = false
         }
-        .onChange(of: platform) { _, next in
-            codexDemoReactions.setActive(isSampleMode && next == .codex)
-            antigravityDemoReactions.setActive(isSampleMode && next == .antigravity)
+        .onChange(of: platform) { _, _ in
+            updateDemo()
             demoAcknowledged = false
         }
         .onChange(of: simulateCrossAlert) { _, _ in demoAcknowledged = false }
-        .onDisappear {
-            codexDemoReactions.setActive(false)
-            antigravityDemoReactions.setActive(false)
-        }
+        .onDisappear { updateDemo(shown: false) }
         .background(ResetBackground(platform: platform))
         .clipShape(RoundedRectangle(cornerRadius: 23, style: .continuous))
         .frame(width: size.width, height: size.height)
