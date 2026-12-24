@@ -38,7 +38,7 @@ import ToolboxKit
 
 private struct Presentation: Hashable {
     let size: String
-    let locked, glass, economy, pinned: Bool
+    let glass, economy, pinned: Bool
 }
 
 private struct GlassSurface: View {
@@ -119,7 +119,6 @@ private struct GlassSurface: View {
             add(name, size, desk.size == size)
         }
         menu.addItem(.separator())
-        add("锁定位置", "lock", desk.locked)
         add("始终置顶", "pin", desk.pinned)
         menu.addItem(.separator())
         add("关闭这张卡片", "close")
@@ -131,7 +130,6 @@ private struct GlassSurface: View {
         case "settings": desk.showSettings()
         case "refresh": card.refresh()
         case "small", "medium", "large": desk.resize(id)
-        case "lock": desk.toggleLock()
         case "pin": desk.togglePin()
         case "close": desk.disable()
         default: break
@@ -139,7 +137,6 @@ private struct GlassSurface: View {
     }
     private static func sync(_ d: DeskContext, _ key: Module, _ prefs: Preferences) {
         d.size = prefs[key].size
-        d.locked = prefs[key].locked
         d.pinned = prefs[key].pinned
         d.glass = prefs.glass
         d.brightness = prefs.brightness
@@ -154,13 +151,13 @@ private struct GlassSurface: View {
     func draw(_ prefs: Preferences, frame: CGRect) {
         guard !ended else { return }
         Self.sync(desk, key, prefs)
-        panel.locked = desk.locked
+        panel.locked = prefs[key].locked
         panel.hasShadow = !prefs.lightweight
         panel.level = prefs[key].pinned ? .floating : NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
         desk.frame = frame
         panel.setFrame(frame, display: false)
         card.update()
-        let presentation = Presentation(size: desk.size, locked: desk.locked, glass: desk.glass, economy: desk.lightweight, pinned: desk.pinned)
+        let presentation = Presentation(size: desk.size, glass: desk.glass, economy: desk.lightweight, pinned: desk.pinned)
         let surface = GlassSurface(content: AnyView(card.view().id(presentation)), glass: desk.glass, economy: desk.lightweight,
                                    brightness: desk.brightness, transparency: desk.transparency)
             .frame(width: frame.width, height: frame.height)
@@ -204,7 +201,6 @@ private struct GlassSurface: View {
         desk.requestDisable = {}
         desk.redraw = {}
         desk.present = {}
-        desk.lockChanged = {}
         panel.ownerCard = nil
         panel.finished = {}
         panel.orderOut(nil)

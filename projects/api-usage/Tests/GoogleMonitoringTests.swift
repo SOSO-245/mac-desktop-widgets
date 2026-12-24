@@ -197,6 +197,14 @@ private final class MonitoringMock: URLProtocol {
         check(onlyOut.note?.contains("仅显示输出") == true && onlyOut.note?.contains("不可用") == true, "缺失输入")
         let onlyIn = try await run([empty, page([series(paid, [(recent, "20")], limit: "day"), series(paid, [(recent, "5")], limit: "minute")]), empty, empty, empty])
         check(onlyIn.hourly.first?.tokens == 20 && onlyIn.note?.contains("最大值") == true && onlyIn.note?.contains("仅显示输入") == true, "配额不一致时不叠加")
+        for status in ["PERMISSION_DENIED", "RESOURCE_EXHAUSTED"] {
+            do {
+                _ = try await run([(403, #"{"error":{"status":"\#(status)"}}"#)])
+                fatalError("403 accepted")
+            } catch let error as APIProblem {
+                check(error.googleBlock == (status == "PERMISSION_DENIED" ? .permission : nil), "403 " + status)
+            }
+        }
         for (code, message) in [(401, "授权"), (403, "权限"), (429, "受限"), (302, "重定向"), (503, "暂不可用"), (0, "超时")] {
             await failure([(code, token)], message)
         }

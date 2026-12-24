@@ -150,9 +150,6 @@ private struct HomeSurface: View {
         let size: CardSize = context.size == "small" ? .small : context.size == "large" ? .large : .medium
         let controls = HStack(spacing: 6) {
             Button(action: home.refresh) { Image(systemName: "arrow.clockwise") }.help("立即刷新")
-            Button(action: context.toggleLock) { Image(systemName: context.locked ? "lock.fill" : "lock.open") }
-                .foregroundStyle(context.locked ? Color.cyan : .mint)
-                .help(context.locked ? "解锁位置" : "锁定位置")
         }.font(.system(size: 10)).buttonStyle(.plain).focusEffectDisabled()
         EnergyCard(waterTheme: skin == "native" ? "native" : character,
                    menuSurface: context.glass, interactiveWater: true, animatePower: animate,

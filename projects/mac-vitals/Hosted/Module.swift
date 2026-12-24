@@ -102,10 +102,10 @@ private struct VitalsSurface: View {
         Group {
             if model.skin == .duck {
                 VitalsDuckCard(data: model.snapshot, weather: model.weather, timezone: model.timeZone, size: context.size,
-                               locked: context.locked, menuSurface: context.glass, onLock: context.toggleLock)
+                               menuSurface: context.glass)
             } else {
-                VitalsCard(menuSurface: context.glass, data: model.snapshot, size: context.size, locked: context.locked,
-                           onLock: context.toggleLock, onMenu: context.showSettings)
+                VitalsCard(menuSurface: context.glass, data: model.snapshot, size: context.size,
+                           onMenu: context.showSettings)
             }
         }.preferredColorScheme(.dark)
     }

@@ -53,8 +53,7 @@ enum GoogleOAuth {
         return url.url!
     }
 
-    @MainActor static func authorize(clientJSON: Data) async throws -> GoogleCredential {
-        let client = try Client.load(clientJSON)
+    @MainActor static func authorize(client: Client) async throws -> GoogleCredential {
         let verifier = random(), state = random()
         let callback = try GoogleLoopback(state: state)
         let (code, redirect) = try await callback.wait { redirect in
@@ -121,7 +120,23 @@ enum GoogleOAuth {
         switch http.statusCode {
         case 200: break
         case 300...399: throw APIProblem(message: "已拒绝 Google 授权接口重定向")
-        case 400, 401, 403: throw APIProblem(message: "Google 授权无效或已失效，请检查桌面客户端并重新连接")
+        case 400, 401, 403:
+            // Allow-list only the OAuth code. Descriptions may contain sensitive details.
+            struct Failure: Decodable { let error: String }
+            let code = data.count <= 65_536 ? (try? JSONDecoder().decode(Failure.self, from: data))?.error : nil
+            switch code {
+            case "invalid_grant" where fields["grant_type"] == "refresh_token":
+                throw APIProblem(message: "Google 授权已过期或被撤销，请点“重新授权”并在浏览器确认", googleBlock: .grant)
+            case "invalid_grant":
+                throw APIProblem(message: "Google 授权码无效或已过期，请重新发起授权")
+            case "invalid_client", "deleted_client", "disabled_client", "unauthorized_client":
+                throw APIProblem(message: "Google OAuth 客户端无效或不可用，请重新选择有效的桌面客户端 JSON", googleBlock: .client)
+            case "access_denied", "invalid_scope", "admin_policy_enforced", "org_internal":
+                throw APIProblem(message: "Google 拒绝了授权，请检查账号访问策略和监测只读权限", googleBlock: .permission)
+            default:
+                throw APIProblem(message: "Google 授权请求失败（HTTP \(http.statusCode)），请重试或检查桌面客户端")
+            }
+        case 429: throw APIProblem(message: "Google 授权请求受限，请稍后重试")
         default: throw APIProblem(message: "Google 授权服务暂不可用，请稍后重试")
         }
         guard let tokens = try? JSONDecoder().decode(Tokens.self, from: data),

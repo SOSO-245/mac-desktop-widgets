@@ -149,6 +149,7 @@ struct GeminiCache: Codable {
             return (gemini.balance == nil ? "" : "预付 " + geminiBalanceText + " · ") + hint
         }
         if googleRefreshing { return "正在同步 Google 用量" }
+        if let googleBlock { return "Google " + googleBlock.rawValue + " · 查看设置" }
         if errors["googleUsage"] != nil || errors["googleAuth"] != nil { return "Google 同步失败 · 查看设置" }
         #endif
         guard gemini.grant != nil else { return gemini.balance == nil ? "点击导入余额" : geminiStamp }
@@ -250,66 +251,76 @@ struct GeminiCache: Codable {
         }
     }
 
-    func connectGoogle(project: String, clientJSON: Data) {
-        guard !preview, !googleAuthorizing, GoogleMonitoring.validProject(project) else { return }
-        googleAuthorizing = true
-        errors["googleAuth"] = nil
-        googleAuthorizationTask = Task {
-            defer {
-                googleAuthorizing = false
-                googleAuthorizationTask = nil
-            }
-            do {
-                let credential = try await GoogleOAuth.authorize(clientJSON: clientJSON)
-                try Task.checkCancellation()
-                let connection = GoogleConnection(id: UUID(), project: project, credential: credential)
-                let encoded = String(decoding: try JSONEncoder().encode(connection), as: UTF8.self)
-                try Vault.save(encoded, account: GoogleConnection.account)
-                defaults.set(true, forKey: "googleMonitoringEnabled")
-                cancelGoogleRefresh()
-                googleConnection = connection
-                gemini.select(connection)
-                persistGemini()
-                refreshGoogle(force: true)
-            } catch {
-                if !Task.isCancelled {
-                    errors["googleAuth"] = (error as? APIProblem)?.message ?? "Google 授权未完成，请重试"
+    var googleStatus: String {
+        if googleRefreshing { return "同步中" }
+        if let googleBlock { return googleBlock.rawValue }
+        if errors["googleUsage"] != nil { return "同步失败" }
+        return googleVerified ? "已连接" : "待验证"
+    }
+
+    func connectGoogle(project: String, clientJSON: Data? = nil) {
+        guard GoogleMonitoring.validProject(project) else { return }
+        let existing = googleConnection
+        authorizeGoogle {
+            let client: GoogleOAuth.Client
+            if let clientJSON {
+                client = try GoogleOAuth.Client.load(clientJSON)
+            } else {
+                guard let existing, existing.project == project, existing.service == nil,
+                      let saved = existing.credential else {
+                    throw APIProblem(message: "请先选择当前项目的桌面客户端 JSON")
                 }
+                client = GoogleOAuth.Client(client_id: saved.clientID, client_secret: saved.clientSecret)
             }
+            let credential = try await GoogleOAuth.authorize(client: client)
+            return GoogleConnection(id: UUID(), project: project, credential: credential)
         }
     }
 
-    func connectService(data:Data, project:String = "") {
+    func connectService(data: Data, project: String = "") {
+        authorizeGoogle {
+            let account = try GoogleServiceAccount.load(data)
+            let target = project.isEmpty ? account.projectID : project
+            guard GoogleMonitoring.validProject(target) else { throw APIProblem(message: "项目 ID 无效") }
+            return GoogleConnection(id: UUID(), project: target, credential: nil, service: account)
+        }
+    }
+
+    // Keep the active connection and its trend until the replacement can actually read usage.
+    private func authorizeGoogle(_ candidate: @escaping @MainActor () async throws -> GoogleConnection) {
         guard !preview, !googleAuthorizing else { return }
         googleAuthorizing = true
         errors["googleAuth"] = nil
         googleAuthorizationTask = Task {
             defer { googleAuthorizing = false; googleAuthorizationTask = nil }
             do {
-                let acct = try GoogleServiceAccount.load(data)
-                let target = project.isEmpty ? acct.projectID : project
-                guard GoogleMonitoring.validProject(target) else { throw APIProblem(message:"项目 ID 无效") }
-                let connection = GoogleConnection(id:UUID(),project:target,credential:nil,service:acct)
+                try Task.checkCancellation()
+                let connection = try await candidate()
+                try Task.checkCancellation()
                 let token = try await connection.accessToken()
                 let now = Date()
-                let trend = try await GoogleMonitoring().usage(project:target,accessToken:token,now:now,
-                    since:gemini.ledger?.queryStart ?? gemini.grant?.date)
+                let since = connection.project == gemini.project ? gemini.activeLedger?.queryStart : nil
+                let trend = try await GoogleMonitoring().usage(project: connection.project, accessToken: token,
+                                                               now: now, since: since ?? gemini.grant?.date)
                 try Task.checkCancellation()
-                let encoded = String(decoding:try JSONEncoder().encode(connection),as:UTF8.self)
-                try Vault.save(encoded, account:GoogleConnection.account)
+                let encoded = String(decoding: try JSONEncoder().encode(connection), as: UTF8.self)
+                try Vault.save(encoded, account: GoogleConnection.account)
                 guard try Vault.read(GoogleConnection.account) == encoded else {
-                    throw APIProblem(message:"未能核验本机钥匙串，连接未完成")
+                    throw APIProblem(message: "未能核验本机钥匙串，连接未完成")
                 }
                 cancelGoogleRefresh()
-                defaults.set(true,forKey:"googleMonitoringEnabled")
+                defaults.set(true, forKey: "googleMonitoringEnabled")
                 googleConnection = connection
                 gemini.select(connection)
-                gemini.applyTrend(trend,at:now)
+                gemini.applyTrend(trend, at: now)
+                googleVerified = true
                 lastGoogleAttempt = now
                 persistGemini()
                 onChange?()
             } catch {
-                if !Task.isCancelled { errors["googleAuth"] = (error as? APIProblem)?.message ?? "未能保存监测账号，请重试" }
+                if !Task.isCancelled {
+                    errors["googleAuth"] = (error as? APIProblem)?.message ?? "Google 授权未完成，请重试"
+                }
             }
         }
     }
@@ -341,8 +352,9 @@ struct GeminiCache: Codable {
         }
     }
 
-    func refreshGoogle(force: Bool) {
-        guard !preview, !googleRefreshing, let connection = googleConnection else { return }
+    func refreshGoogle(force: Bool, retryBlocked: Bool = false) {
+        guard !preview, !googleRefreshing, !googleAuthorizing, let connection = googleConnection,
+              googleBlock == nil || retryBlocked else { return }
         // Each sync reads several monitoring metrics for the two rolling windows.
         if !force, let lastGoogleAttempt, Date().timeIntervalSince(lastGoogleAttempt) < 295 { return }
         lastGoogleAttempt = Date()
@@ -362,11 +374,23 @@ struct GeminiCache: Codable {
                 let value = try await GoogleMonitoring().usage(project: connection.project, accessToken: token, now: now, since:gemini.activeLedger?.queryStart)
                 guard !Task.isCancelled, googleConnection?.id == connection.id else { return }
                 gemini.applyTrend(value,at:now)
+                googleVerified = true
+                googleBlock = nil
                 errors["googleUsage"] = nil
+                errors["googleAuth"] = nil
                 persistGemini()
             } catch {
                 guard !Task.isCancelled, googleConnection?.id == connection.id else { return }
-                errors["googleUsage"] = (error as? APIProblem)?.message ?? "Google 监控读取失败，请稍后重试"
+                let problem = error as? APIProblem
+                googleVerified = false
+                googleBlock = problem?.googleBlock
+                errors["googleUsage"] = problem?.message ?? "Google 监控读取失败，请稍后重试"
+                #if UNIFIED_DESK
+                if CommandLine.arguments.contains("--report-ready") {
+                    print("google-sync", googleBlock?.rawValue ?? "retryable")
+                    fflush(stdout)
+                }
+                #endif
             }
         }
     }

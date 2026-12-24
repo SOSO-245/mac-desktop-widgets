@@ -173,11 +173,11 @@ private struct NikkiSurface: View {
         NikkiCard(menuSurface: context.glass, size: module.size, siteReadings: sites.readings,
                   siteRoute: sites.routeLabel, onSize: { context.resize($0.rawValue) },
                   menuSite: module.menuSite, onMenuSite: module.chooseSite, onSiteRefresh: { sites.refresh(siteID: $0) },
-                  snapshot: module.display, alwaysOnTop: context.pinned, positionLocked: context.locked,
+                  snapshot: module.display, alwaysOnTop: context.pinned,
                   onOpen: module.openDashboard, onSwitch: module.switchSource,
                   onSettings: context.showSettings, onMenuSettings: context.showSettings,
                   onRefresh: module.refresh, onToggleTop: context.togglePin,
-                  onToggleLock: context.toggleLock, onQuit: context.disable,
+                  onQuit: context.disable,
                   sourceTitle: module.monitor.source.title, onSwitchNodes: module.showNodes,
                   onTrafficScope: module.monitor.setTrafficScope, onAppearance: context.showSettings)
     }

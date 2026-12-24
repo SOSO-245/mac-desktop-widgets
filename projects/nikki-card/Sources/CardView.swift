@@ -13,14 +13,18 @@ struct NikkiCard: View {
 
     let snapshot: MonitorSnapshot
     let alwaysOnTop: Bool
+    #if !UNIFIED_DESK
     let positionLocked: Bool
+    #endif
     let onOpen: () -> Void
     let onSwitch: () -> Void
     let onSettings: () -> Void
     let onMenuSettings: () -> Void
     let onRefresh: () -> Void
     let onToggleTop: () -> Void
+    #if !UNIFIED_DESK
     let onToggleLock: () -> Void
+    #endif
     let onQuit: () -> Void
 
     var sourceTitle: String? = nil
@@ -110,6 +114,7 @@ struct NikkiCard: View {
                 .frame(width: 5, height: 5)
                 .help(snapshot.connectionState)
                 .accessibilityLabel(snapshot.connectionState)
+            #if !UNIFIED_DESK
             Button(action: onToggleLock) {
                 Image(systemName: positionLocked ? "lock.fill" : "lock.open")
                     .font(.system(size: 11, weight: .medium))
@@ -120,6 +125,7 @@ struct NikkiCard: View {
             .buttonStyle(.plain)
             .help(positionLocked ? "解锁位置后可拖动" : "锁定位置")
             .accessibilityLabel(positionLocked ? "解锁位置" : "锁定位置")
+            #endif
             if size != .small {
             Button(action: onSwitch) {
                 Image(systemName: "arrow.left.arrow.right")

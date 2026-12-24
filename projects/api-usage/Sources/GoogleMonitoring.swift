@@ -192,8 +192,15 @@ struct GoogleMonitoring {
         switch http.statusCode {
         case 200: break
         case 300...399: throw APIProblem(message: "已拒绝 Google 监测重定向")
-        case 401: throw APIProblem(message: "Google 授权已失效，请重新连接")
-        case 403: throw APIProblem(message: "请检查 Cloud Monitoring API 是否启用及项目监测读取权限")
+        case 401: throw APIProblem(message: "Google 监测未接受本次访问令牌，将自动重试授权")
+        case 403:
+            struct Failure: Decodable {
+                struct Detail: Decodable { let status: String }
+                let error: Detail
+            }
+            let status = data.count <= 65_536 ? (try? JSONDecoder().decode(Failure.self, from: data))?.error.status : nil
+            throw APIProblem(message: "请检查 Cloud Monitoring API 是否启用及项目监测读取权限",
+                             googleBlock: status == "PERMISSION_DENIED" ? .permission : nil)
         case 404: return nil
         case 429: throw APIProblem(message: "Google 监测请求受限，请稍后重试")
         default: throw APIProblem(message: "Google 监测暂不可用（\(http.statusCode)）")

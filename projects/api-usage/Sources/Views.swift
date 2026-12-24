@@ -32,10 +32,11 @@ struct Card: View {
     var size: String = "large"
     var desktop = false
     var refresh: () -> Void = {}
+    #if !UNIFIED_DESK
     var lock: () -> Void = {}
+    #endif
     var settings: () -> Void = {}
     #if UNIFIED_DESK
-    var locked = true
     var glass = true
     var brightness = -45.0
     var transparency = 20.0
@@ -99,7 +100,9 @@ struct Card: View {
                 Text("API 用量").font(.system(size: size == "small" ? 14 : 18, weight: .bold))
                 Spacer(minLength: 1)
                 Button(action: refresh) { Image(systemName: "arrow.clockwise").font(.system(size: 12)) }.disabled(store.refreshing).help("刷新 API 数据")
+                #if !UNIFIED_DESK
                 if desktop { Button(action: lock) { Image(systemName: locked ? "lock.fill" : "lock.open").font(.system(size: 11)).foregroundStyle(.cyan) }.help(locked ? "解锁位置" : "锁定位置") }
+                #endif
             }.buttonStyle(.plain)
             if size == "large" { large }
             else if size == "medium" { medium }

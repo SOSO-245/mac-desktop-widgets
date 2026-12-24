@@ -69,9 +69,6 @@ import ToolboxKit
         let item = RunningCard(key, prefs: prefs, preview: preview)
         live[key] = item
         item.desk.present = { [weak self] in self?.showOptions(key) }
-        item.desk.lockChanged = { [weak self, weak item] in
-            if let item { self?.edit(key) { $0.locked = item.desk.locked } }
-        }
         item.desk.requestSize = { [weak self] size in
             guard ["small","medium","large"].contains(size) else { return }
             self?.edit(key) { $0.size = size }

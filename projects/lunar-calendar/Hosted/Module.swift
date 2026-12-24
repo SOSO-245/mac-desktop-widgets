@@ -133,8 +133,6 @@ private struct CalendarSurface: View {
         let controls = HStack(spacing: 6) {
             Button(action: session.openCalendar) { Image(systemName: "calendar") }.help("打开万年历")
             Button(action: session.refresh) { Image(systemName: "arrow.clockwise") }.help("立即刷新")
-            Button(action: context.toggleLock) { Image(systemName: context.locked ? "lock.fill" : "lock.open") }
-                .foregroundStyle(context.locked ? Color.cyan : .mint)
         }.font(.system(size: 10)).buttonStyle(.plain).focusEffectDisabled()
         CalendarDesktopContent(model: session.model, weather: session.weather,
                                size: CalendarSize(rawValue: context.size) ?? .medium,

@@ -260,8 +260,11 @@ import CardAPI
             item.visibility(true)
             item.visibility(false)
             _ = item.card.status()
-            item.desk.toggleLock()
-            require(item.panel.locked,"lock "+key.name)
+            require(!item.quickMenu().items.contains { $0.representedObject as? String == "lock" }, "no card lock "+key.name)
+            for lock in [true, false, true] {
+                host.edit(key) { $0.locked = lock }
+                require(item.panel.locked == lock && host.prefs[key].locked == lock, "central lock "+key.name)
+            }
             item.desk.showSettings()
             require(host.section == key.section && host.focus == key,"routing "+key.name)
             if key == .api {
@@ -320,6 +323,18 @@ import CardAPI
                 root.cacheDisplay(in:root.bounds,to:bitmap)
                 let file = page == .menu ? "menu-test.png" : "desktop-test.png"
                 try? bitmap.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:folder).appendingPathComponent(file))
+            }
+            if page == .desktop, let folder = ProcessInfo.processInfo.environment["DESK_TEST_CAPTURE"] {
+                let original = root.frame.size
+                for width in [820, 1040, 1140, 1260, 1440] {
+                    window.setContentSize(NSSize(width: width, height: width == 820 ? 540 : 820))
+                    root.layoutSubtreeIfNeeded()
+                    spin(0.1)
+                    guard let bitmap = root.bitmapImageRepForCachingDisplay(in:root.bounds) else { exit(4) }
+                    root.cacheDisplay(in:root.bounds,to:bitmap)
+                    try? bitmap.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:folder).appendingPathComponent("desktop-\(width).png"))
+                }
+                window.setContentSize(original)
             }
             if page == .menu {
                 host.edit(.home) { $0.inBar = false }

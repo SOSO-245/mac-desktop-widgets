@@ -71,7 +71,11 @@ struct ConnectionAccessPanel: View {
                     HStack {
                         Text(provider.name)
                         Spacer()
-                        Text(access.rawValue).foregroundStyle(access.retry ? Color.orange : Color.secondary)
+                        if provider == .google, let block = store.googleBlock {
+                            Text(block.rawValue).foregroundStyle(.orange)
+                        } else {
+                            Text(access.rawValue).foregroundStyle(access.retry ? Color.orange : Color.secondary)
+                        }
                         if needsLogin {
                             Button("重新网页登录") { SiliconWebLogin.shared.show() }
                                 .help("完成官网登录后选择“保存登录”或“仅本次使用”")

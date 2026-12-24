@@ -170,9 +170,9 @@ private struct VPNSurface: View {
         FlClashCard(menuSurface: context.glass, size: module.size, siteReadings: sites.readings,
                     siteRoute: sites.routeLabel, onSize: { context.resize($0.rawValue) },
                     menuSite: module.menuSite, onMenuSite: module.chooseSite, onSiteRefresh: { sites.refresh(siteID: $0) },
-                    snapshot: module.display, alwaysOnTop: context.pinned, positionLocked: context.locked,
+                    snapshot: module.display, alwaysOnTop: context.pinned,
                     onOpen: module.openClient, onSwitch: module.switchClient, onRefresh: module.refresh,
-                    onToggleTop: context.togglePin, onToggleLock: context.toggleLock,
+                    onToggleTop: context.togglePin,
                     onQuit: context.disable, onMenuSettings: context.showSettings,
                     onTrafficScope: module.monitor.setTrafficScope, onAppearance: context.showSettings,
                     onChooseNode: module.showNodes)

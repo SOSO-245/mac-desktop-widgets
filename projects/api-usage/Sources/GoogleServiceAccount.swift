@@ -128,7 +128,12 @@ struct GoogleServiceAccount: Codable, CustomStringConvertible {
         switch http.statusCode {
         case 200: break
         case 300...399: throw APIProblem(message: "已拒绝 Google 服务账号授权接口重定向")
-        case 400, 401, 403: throw APIProblem(message: "Google 服务账号授权失败，请检查账号、密钥状态和系统时间")
+        case 400, 401, 403:
+            struct Failure: Decodable { let error: String }
+            let code = data.count <= 65_536 ? (try? JSONDecoder().decode(Failure.self, from: data))?.error : nil
+            let blocked = ["invalid_grant", "invalid_client", "disabled_client", "unauthorized_client"].contains(code ?? "")
+            throw APIProblem(message: "Google 服务账号授权失败，请检查账号、密钥状态和系统时间",
+                             googleBlock: blocked ? .service : nil)
         default: throw APIProblem(message: "Google 授权服务暂不可用，请稍后重试")
         }
         guard data.count <= 65_536, let tokens = try? JSONDecoder().decode(GoogleOAuth.Tokens.self, from: data),

@@ -78,8 +78,14 @@ struct Vault {
     @Published var googleRefreshing = false
     @Published var googleAuthorizing = false
     @Published var focusGemini = false
+    @Published var googleBlock: APIProblem.GoogleBlock? {
+        didSet { if oldValue != googleBlock { resetGoogleTimer() } }
+    }
+    @Published var googleVerified = false
     var googleConnection: GoogleConnection? {
         didSet {
+            googleVerified = false
+            googleBlock = nil
             #if UNIFIED_DESK
             if hostedActive { access[.google] = googleConnection == nil ? .missing : .ready }
             resetGoogleTimer()
@@ -447,6 +453,7 @@ struct Vault {
     private func resetGoogleTimer() {
         googleTimer?.invalidate()
         googleTimer = nil
+        guard googleBlock == nil else { return }
         #if UNIFIED_DESK
         guard hostedActive, googleConnection != nil else { return }
         #endif

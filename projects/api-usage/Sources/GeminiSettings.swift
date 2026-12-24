@@ -60,8 +60,20 @@ struct GeminiSettings: View {
                 Button("导入服务账号 JSON…") { chooseClient(service:true) }
                     .disabled(store.googleAuthorizing || (!projectID.isEmpty && !GoogleMonitoring.validProject(projectID)))
                 if let connection = store.googleConnection {
-                    Image(systemName:"checkmark.circle.fill").foregroundStyle(.green)
-                    Text(connection.service == nil ? "已连接 · Google OAuth" : "已连接 · 服务账号").font(.callout)
+                    let warning = store.googleBlock != nil || store.errors["googleUsage"] != nil
+                    let verified = store.googleVerified && !warning && !store.googleRefreshing
+                    Image(systemName: warning ? "exclamationmark.triangle.fill" : verified ? "checkmark.circle.fill" : "clock")
+                        .foregroundStyle(warning ? Color.orange : verified ? Color.green : Color.secondary)
+                    Text(store.googleStatus + (connection.service == nil ? " · Google OAuth" : " · 服务账号"))
+                        .font(.callout).foregroundStyle(warning ? Color.orange : Color.primary)
+                    if connection.service == nil, connection.credential != nil, store.googleBlock != .client {
+                        Button("重新授权") {
+                            fileError = nil
+                            store.connectGoogle(project: projectID)
+                        }
+                        .help("使用当前项目已保存的桌面客户端在浏览器中重新授权")
+                        .disabled(store.googleAuthorizing || projectID != connection.project)
+                    }
                 }
             }
             DisclosureGroup("如何连接 Google 用量", isExpanded: $showHelp) {
@@ -84,11 +96,11 @@ struct GeminiSettings: View {
                     ProgressView().controlSize(.small)
                     Button("取消授权") { store.googleAuthorizationTask?.cancel() }
                 } else {
-                    Button("OAuth 授权…") { chooseClient(service:false) }
+                    Button(store.googleConnection?.credential == nil ? "OAuth 授权…" : "更换客户端…") { chooseClient(service:false) }
                         .disabled(!GoogleMonitoring.validProject(projectID))
                     if store.googleConnection != nil {
                         Button(store.googleRefreshing ? "同步中…" : "立即同步") {
-                            store.refreshGoogle(force: true)
+                            store.refreshGoogle(force: true, retryBlocked: true)
                         }.disabled(store.googleRefreshing)
                     }
                     if store.gemini.connectionID != nil || store.defaults.bool(forKey: "googleMonitoringEnabled") {
@@ -99,6 +111,10 @@ struct GeminiSettings: View {
             }
             if !projectID.isEmpty && !GoogleMonitoring.validProject(projectID) {
                 Text("请填写项目 ID 或项目号，不能使用 Gemini API Key 或项目显示名称。").font(.caption).foregroundStyle(.orange)
+            }
+            if store.googleBlock != nil && !store.googleRefreshing {
+                Text("自动同步已暂停。修复后点“立即同步”，或完成新的授权后自动恢复。")
+                    .font(.caption).foregroundStyle(.orange)
             }
             if let fileError { Text(fileError).font(.caption).foregroundStyle(.orange) }
             if store.googleAuthorizing { Text("正在验证只读连接。仅 OAuth 方式需要浏览器确认。").font(.callout) }

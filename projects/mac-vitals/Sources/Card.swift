@@ -41,8 +41,12 @@ struct SmoothLine:Shape {
 struct VitalsCard:View {
     var menuSurface=false
     let data:Metrics
-    var size="medium",widget=false,locked=false
-    var onLock:(()->Void)?=nil,onMenu:(()->Void)?=nil,onHide:(()->Void)?=nil
+    var size="medium",widget=false
+    #if !UNIFIED_DESK
+    var locked=false
+    var onLock:(()->Void)?=nil
+    #endif
+    var onMenu:(()->Void)?=nil,onHide:(()->Void)?=nil
     private var small:Bool{size=="small"};private var large:Bool{size=="large"}
     private var fresh:Bool{data.fresh()}
     private func metric(_ title:String,_ value:String,_ color:Color = .white)->some View {
@@ -69,7 +73,9 @@ struct VitalsCard:View {
                 Image(systemName:"desktopcomputer").foregroundStyle(neon)
                 Text(small ? "Mac 状态":"Mac 实时监测").font(.system(size:small ? 12:15,weight:.bold)).lineLimit(1)
                 Spacer(minLength:0)
+                #if !UNIFIED_DESK
                 Button(action:{onLock?()}) {Image(systemName:locked ? "lock.fill":"lock.open").foregroundStyle(.cyan)}.help(locked ? "解锁位置":"锁定位置")
+                #endif
             }.buttonStyle(.plain).frame(height:20)
             HStack(alignment:.center,spacing:10) {
                 VStack(alignment:.leading,spacing:1) {
@@ -135,7 +141,9 @@ struct VitalsCard:View {
     private var widgetBody:some View {
         VStack(alignment:.leading,spacing:small ? 9:13){
             HStack(spacing:7){Image(systemName:"desktopcomputer").foregroundStyle(neon);Text(small ? "Mac 状态":"Mac 实时监测").font(.system(size:small ? 12:15,weight:.bold)).lineLimit(1);Spacer(minLength:0)
+                #if !UNIFIED_DESK
                 if !widget {Button(action:{onLock?()}){Image(systemName:locked ? "lock.fill":"lock.open").foregroundStyle(.cyan)}.help(locked ? "解锁位置":"锁定位置")}
+                #endif
             }.buttonStyle(.plain)
             HStack(alignment:.firstTextBaseline){
                 VStack(alignment:.leading,spacing:3){Text(data.powerLabel).font(.system(size:10)).foregroundStyle(.white.opacity(0.60));HStack(alignment:.firstTextBaseline,spacing:4){Text(Metrics.value(fresh ? data.power:nil,decimals:1)).font(.system(size:small ? 30:40,weight:.medium,design:.rounded));Text("W").font(.system(size:13,weight:.semibold)).foregroundStyle(.white.opacity(0.65))}.foregroundStyle(neon)}

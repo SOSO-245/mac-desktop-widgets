@@ -5,9 +5,13 @@ struct VitalsDuckCard:View {
     let weather:DuckWeather
     let timezone:String
     var size="medium"
+    #if !UNIFIED_DESK
     var locked=false
+    #endif
     var menuSurface=false
+    #if !UNIFIED_DESK
     var onLock:()->Void
+    #endif
     private var small:Bool{size=="small"}
     private var large:Bool{size=="large"}
     private var live:Bool{data.fresh()}
@@ -27,7 +31,9 @@ struct VitalsDuckCard:View {
                 Image(systemName:"desktopcomputer").foregroundStyle(neon)
                 Text(small ? "Mac 小鸭子":"Mac 实时监测 · 小鸭子").font(.system(size:small ? 12:14,weight:.bold)).lineLimit(1)
                 Spacer(minLength:0)
+                #if !UNIFIED_DESK
                 Button(action:onLock){Image(systemName:locked ? "lock.fill":"lock.open").foregroundStyle(.cyan)}.buttonStyle(.plain).focusEffectDisabled().help(locked ? "解锁位置":"锁定位置")
+                #endif
             }.frame(height:20)
             // Fixed-height rows keep the water anchored as readings gain or lose digits.
             VStack(alignment:.leading,spacing:0) {

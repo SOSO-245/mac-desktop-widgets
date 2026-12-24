@@ -13,12 +13,16 @@ struct FlClashCard: View {
 
     let snapshot: MonitorSnapshot
     let alwaysOnTop: Bool
+    #if !UNIFIED_DESK
     let positionLocked: Bool
+    #endif
     let onOpen: () -> Void
     let onSwitch: () -> Void
     let onRefresh: () -> Void
     let onToggleTop: () -> Void
+    #if !UNIFIED_DESK
     let onToggleLock: () -> Void
+    #endif
     let onQuit: () -> Void
     let onMenuSettings: () -> Void
 
@@ -114,6 +118,7 @@ struct FlClashCard: View {
                 .frame(width: 5, height: 5)
                 .help(snapshot.connectionState)
                 .accessibilityLabel(snapshot.connectionState)
+            #if !UNIFIED_DESK
             Button(action: onToggleLock) {
                 Image(systemName: positionLocked ? "lock.fill" : "lock.open")
                     .font(.system(size: 11, weight: .medium))
@@ -124,6 +129,7 @@ struct FlClashCard: View {
             .buttonStyle(.plain)
             .help(positionLocked ? "解锁位置后可拖动" : "锁定位置")
             .accessibilityLabel(positionLocked ? "解锁位置" : "锁定位置")
+            #endif
             if size != .small {
             ClientSwitchButton(otherClient: snapshot.client.other.title,
                                onSwitch: onSwitch, onChooseNode: onChooseNode)

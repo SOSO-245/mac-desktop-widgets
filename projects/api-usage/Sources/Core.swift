@@ -1,6 +1,17 @@
 import Foundation
 
-struct APIProblem: LocalizedError { let message: String; var errorDescription: String? { message } }
+struct APIProblem: LocalizedError {
+    // Only definitive failures suspend scheduled reads. Never persist a server response.
+    enum GoogleBlock: String {
+        case grant = "授权已失效"
+        case client = "客户端无效"
+        case permission = "授权受限"
+        case service = "服务账号异常"
+    }
+    let message: String
+    var googleBlock: GoogleBlock? = nil
+    var errorDescription: String? { message }
+}
 struct Usage: Codable, Equatable {
     var input: Int64 = 0; var output: Int64 = 0; var requests: Int64 = 0
     var total: Int64 { input + output }

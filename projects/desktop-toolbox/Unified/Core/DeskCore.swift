@@ -11,7 +11,6 @@ import ToolboxKit
     public weak var panel: NSPanel?
     public var size = "medium"
     public var pinned = false
-    public var locked = false
     public var requestSize: (String) -> Void = { _ in }
     public var requestPin: () -> Void = {}
     public var requestDisable: () -> Void = {}
@@ -25,7 +24,6 @@ import ToolboxKit
     public var transparency = 20.0
     public var frame = CGRect.zero
     public var present: () -> Void = {}
-    public var lockChanged: () -> Void = {}
     public var redraw: () -> Void = {}
     /// User-edited menu settings can refresh the summary without polling the service.
     public var menuChanged: () -> Void = {}
@@ -35,7 +33,6 @@ import ToolboxKit
         self.defaults = defaults
     }
     public func showSettings() { present() }
-    public func toggleLock() { locked.toggle(); lockChanged() }
     public func invalidate() { redraw() }
 }
 

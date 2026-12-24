@@ -79,11 +79,11 @@ private final class OAuthStub: URLProtocol {
             check(error.message == O.cancelled.message, "user denied permission")
         } else { fatalError("denied consent") }
 
-        func send(_ status: Int, _ json: String) async throws -> O.Tokens {
+        func send(_ status: Int, _ json: String, grant: String = "refresh_token") async throws -> O.Tokens {
             let config = URLSessionConfiguration.ephemeral
             config.protocolClasses = [OAuthStub.self]
             OAuthStub.reply = (status, json)
-            return try await O.exchange(client: client, fields: ["grant_type": "refresh_token", "refresh_token": "mock+&/="], config: config)
+            return try await O.exchange(client: client, fields: ["grant_type": grant, "refresh_token": "mock+&/="], config: config)
         }
         let tokens = try await send(200, #"{"access_token":"example","token_type":"Bearer","scope":"https://www.googleapis.com/auth/monitoring.read"}"#)
         check(tokens.access_token == "example", "mock refresh")
@@ -94,6 +94,25 @@ private final class OAuthStub: URLProtocol {
                               (200, #"{"token_type":"Bearer","access_token":"sensitive\r\n"}"#), (200, "{}")] {
             do { _ = try await send(status, body); fatalError("accepted invalid response") }
             catch let error as APIProblem { check(!error.message.contains("sensitive"), "redacted errors") }
+        }
+        let failures: [(Int, String, APIProblem.GoogleBlock?)] = [
+            (400, "invalid_grant", .grant), (401, "invalid_client", .client),
+            (400, "deleted_client", .client), (403, "access_denied", .permission),
+            (403, "admin_policy_enforced", .permission), (400, "invalid_scope", .permission),
+            (400, "unknown", nil), (503, "invalid_grant", nil), (429, "invalid_grant", nil)
+        ]
+        for (status, code, expected) in failures {
+            let body = #"{"error":"\#(code)","error_description":"sensitive"}"#
+            do { _ = try await send(status, body); fatalError("unexpected success") }
+            catch let error as APIProblem {
+                check(error.googleBlock == expected && !error.message.contains("sensitive"), code)
+            }
+        }
+        do {
+            _ = try await send(400, #"{"error":"invalid_grant"}"#, grant: "authorization_code")
+            fatalError("invalid code accepted")
+        } catch let error as APIProblem {
+            check(error.googleBlock == nil && error.message.contains("授权码"), "expired code is not a revoked refresh token")
         }
         print("PASS: \(checks) isolated Google OAuth checks")
     }

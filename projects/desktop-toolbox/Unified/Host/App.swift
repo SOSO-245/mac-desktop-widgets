@@ -93,7 +93,7 @@ import DeskCore
         if status == nil { reopenAtStart = true; return }
         if window == nil {
             let frame = NSScreen.main?.visibleFrame.size ?? CGSize(width:1250,height:800)
-            let size = NSSize(width:min(1140, max(820,frame.width-48)),height:min(820, max(500,frame.height-60)))
+            let size = NSSize(width:min(1260, max(820,frame.width-48)),height:min(820, max(500,frame.height-60)))
             let w = NSWindow(contentRect:NSRect(origin:.zero,size:size),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
             w.isRestorable = false
             w.isReleasedWhenClosed = false

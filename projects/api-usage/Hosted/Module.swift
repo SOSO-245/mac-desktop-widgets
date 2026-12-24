@@ -53,9 +53,8 @@ import DeskCore
         guard let store else { return AnyView(EmptyView()) }
         let card = Card(store: store, size: context.size, desktop: true,
                         refresh: { [weak store] in store?.requestRefresh(manual: true) },
-                        lock: { [weak context] in context?.toggleLock() },
                         settings: { [weak context] in context?.showSettings() },
-                        locked: context.locked, glass: context.glass,
+                        glass: context.glass,
                         brightness: context.brightness, transparency: context.transparency)
         return AnyView(card.defaultAppStorage(store.defaults).allowsHitTesting(!context.preview))
     }

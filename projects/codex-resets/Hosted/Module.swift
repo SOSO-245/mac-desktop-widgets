@@ -90,9 +90,6 @@ import AppKit
     var view: AnyView {
         let controls = AnyView(HStack(spacing: 6) {
             Button { [weak self] in self?.refresh() } label: { Image(systemName:"arrow.clockwise") }
-            Button { [weak self] in self?.context.toggleLock() } label: {
-                Image(systemName: context.locked ? "lock.fill" : "lock.open")
-            }
         }.buttonStyle(.plain).font(.system(size: 10)))
         return AnyView(LiveResetCardContainer(
             store: model, codexReactions: first, antigravityReactions: second,
